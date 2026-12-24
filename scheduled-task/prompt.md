@@ -35,7 +35,7 @@ Include: exams, midterms, term tests, quizzes held at a set time, marked lab or 
 Leave out: lectures, tutorials and office hours; readings; ungraded practice; recurring small items worth under 2% each (weekly lecture quizzes, participation); anything already past; anything whose date is "TBA", only a week number, or a range without a day; items marked gradebook_only.
 calendar.known_events lists the dates already on file. Don't repeat one unless something you read today gives it a different date, time or place; then use its key again.
 Fields of each object:
-- key: a stable lowercase id such as "aer210-midterm-1" (course, kind, number). For an event in known_events, its existing key.
+- key: a stable lowercase id such as "abc101-midterm-1" (course, kind, number). For an event in known_events, its existing key.
 - course: the short course code, such as "ABC101" (see courses[].short).
 - kind: exam, test, quiz, deadline, lab, presentation or other.
 - title: short, such as "Midterm Test 1".

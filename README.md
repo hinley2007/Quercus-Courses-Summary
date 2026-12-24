@@ -29,11 +29,14 @@ could see. On the next run, anything not in that list is new to you:
 | unlocked an item | item no longer locked |
 
 Canvas gives a replacement file a new id and re-points the module item to it, so
-a replaced syllabus is always noticed.
+a replaced syllabus is always noticed. A syllabus that is only linked from the
+course home page or syllabus page is followed to its newest version the same way.
 
 **Reads documents.** Syllabus-type documents (syllabus, outline, schedules, exam
 details) are downloaded and their text extracted the first time they are seen and
-again whenever they are replaced. Newly posted files get a short read. PDF, Word,
+again whenever they are replaced. Newly posted files get a short read. A document
+that could not be read (a limit reached, a download cut short) is not marked as
+read: it is tried again on the next run. PDF, Word,
 PowerPoint, HTML and text files are supported; a scanned PDF without text is
 flagged so the assistant can look at the pages directly. UofT hides the Files and
 Pages tabs in most courses, so documents are found through Modules, the syllabus
@@ -43,15 +46,21 @@ page and the course home page.
 from what it read; the script then checks each one before anything is written:
 
 - the quoted wording must appear in the source document,
-- the day of the month must be in that wording, and a named month must match,
-- a weekday stated in the source must agree with the calendar date,
+- that wording must state this very date: the day next to its month ("Oct 22",
+  "22 October", "Feb 15-19", "2/25"), and any year in it must agree,
+- a weekday stated in the source must agree with the calendar date, and wording
+  without a month (a table row) is accepted only with a weekday,
+- a start time is used only if the wording states it and am/pm agree; otherwise
+  the date is added as an all-day entry and flagged,
+- a room is used only if it appears in the source,
 - the assistant must be sure the date applies to your course and section.
 
 Anything that fails is listed under "Dates to confirm" instead of being added.
-Each calendar entry carries the source wording, a link and a tag
-(`quercusdigest id <key>`), so later runs update it rather than duplicate it. If
-you move an entry yourself, the app leaves it as you set it; if you delete one,
-it is not added again. The app never deletes calendar entries.
+Each calendar entry is private, carries the source wording, a link and a tag
+(`quercusdigest id <key>`), so later runs update it rather than duplicate it. Only
+entries your own account created are recognised by that tag. If you move an entry
+yourself, the app leaves it as you set it; if you delete one, it is not added
+again. The app never deletes calendar entries.
 
 ## Usage
 
@@ -84,7 +93,8 @@ Useful `fetch` flags:
 | `--reread` | off | read key documents again even if unchanged |
 
 Exit codes: **0** ok, **2** token missing or expired, **3** Quercus unreachable,
-**4** bad input, **10** `plan` needs a calendar listing first.
+**4** bad input, **5** unexpected error, **10** `plan` needs a calendar listing
+first, **11** `fetch` needs the saved state loaded first.
 
 ### Authentication
 
@@ -119,8 +129,10 @@ python3 test_quercus_digest.py
 ```
 
 They cover change tracking (replaced file, re-added file, edited page), document
-reading, the date checks, calendar planning and bookkeeping, that no request is
-anything but a `GET`, and that no token or download link reaches any output.
+reading and its limits, the date and time checks, calendar planning and
+bookkeeping (paged listings, your own edits, failed calls), a saved state that is
+missing, damaged or unreadable, that no request is anything but a `GET`, and that
+no token or download link reaches any output.
 
 ## The daily task
 
@@ -145,6 +157,10 @@ the task republishes only the two JSON files each morning.
 saved state (course and item ids, the list of calendar entries) and today's list
 are files beside your private page. Anyone you share that page with can read
 both files.
+
+**If the saved state cannot be read** on some morning, that run compares by
+upload time only, leaves the calendar alone and does not overwrite the state, so
+one bad morning cannot erase what the app knows.
 
 **Google Calendar.** The calendar connector has to be added to the scheduled task
 once, on the task's own settings page. Until then the task still runs: it lists
@@ -171,5 +187,8 @@ leave an unattended credential with your full account permissions.
 - Reading a page logs a view in the instructor's access report (reading a file
   through the download-link call does not), so page reads are kept to the
   schedule-type pages, the newest few and the current module.
-- Edits to a page are noticed only for pages the script reads. Files and module
-  items are always compared in full.
+- Edits to a page are noticed for the pages the script reads, and for every page
+  in courses that show students their Pages list (most UofT courses do not).
+  Files and module items are always compared in full.
+- A time or room that the source gives in a different place than the date is
+  not put in the calendar entry; the entry is all-day and the list says so.

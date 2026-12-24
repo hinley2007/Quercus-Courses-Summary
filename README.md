@@ -2,119 +2,174 @@
 
 A **read-only** daily digest for a University of Toronto student's Quercus
 courses (Quercus is UofT's [Canvas LMS](https://www.instructure.com/canvas)
-instance at `https://q.utoronto.ca`). It collects what changed recently and
-what's coming up across every course on your dashboard, and prints one JSON
-document. A scheduled Claude task turns that JSON into a phone-friendly
-to-do list each morning.
+instance at `https://q.utoronto.ca`). Each morning a scheduled Claude task runs
+`quercus_digest.py`, reads what it collected, and produces:
 
-Web login to Quercus needs UTORid + Duo MFA, which can't be automated, so this
+- a to-do list (sent as the task's reply and shown on a private page),
+- calendar entries for exams, tests and deadlines found in course documents,
+- a small saved state, so the next run knows exactly what changed.
+
+Web login to Quercus needs UTORid + Duo, which can't be automated, so the script
 reads the Canvas REST API with a **personal access token** instead.
 
-## What it reports
+## What it does
 
-For each course on your dashboard:
+**Reads your courses.** Announcements, module items, pages, assignments, due
+work, missing submissions, grades, unread inbox, and the expiry of your token.
 
-- **Announcements** — full text for anything posted in the last `--since-hours`,
-  plus headlines/excerpts from the previous 21 days (exam details usually live
-  only in announcements).
-- **New or changed materials** — found through **Modules**. UofT hides the
-  Files and Pages tabs in most courses, so their list endpoints return 403/404;
-  individual files and pages linked from modules stay readable.
-- **Modules** — the current module, plus any that unlocked recently or unlock soon.
-- **Assignments** created or changed in the window.
+**Tracks changes exactly.** The script saves the ids of every module item it
+could see. On the next run, anything not in that list is new to you:
 
-Top level:
+| What the instructor did | How it shows up |
+| --- | --- |
+| uploaded a new file | new module item |
+| replaced a file with a new version | same module item, new file id |
+| added an old file to a module again | new module item, old upload date |
+| released a week that was built earlier | module items that were not visible before |
+| unlocked an item | item no longer locked |
 
-- **Due work and events** (planner) from the start of yesterday to `--ahead-days`.
-- **Missing submissions.**
-- **Grades and feedback** posted in the window.
-- **Unread inbox** count and latest messages.
-- **Access-token expiry** (metadata only — never the token value).
+Canvas gives a replacement file a new id and re-points the module item to it, so
+a replaced syllabus is always noticed.
+
+**Reads documents.** Syllabus-type documents (syllabus, outline, schedules, exam
+details) are downloaded and their text extracted the first time they are seen and
+again whenever they are replaced. Newly posted files get a short read. PDF, Word,
+PowerPoint, HTML and text files are supported; a scanned PDF without text is
+flagged so the assistant can look at the pages directly. UofT hides the Files and
+Pages tabs in most courses, so documents are found through Modules, the syllabus
+page and the course home page.
+
+**Puts dates in your calendar, carefully.** The assistant proposes dated events
+from what it read; the script then checks each one before anything is written:
+
+- the quoted wording must appear in the source document,
+- the day of the month must be in that wording, and a named month must match,
+- a weekday stated in the source must agree with the calendar date,
+- the assistant must be sure the date applies to your course and section.
+
+Anything that fails is listed under "Dates to confirm" instead of being added.
+Each calendar entry carries the source wording, a link and a tag
+(`quercusdigest id <key>`), so later runs update it rather than duplicate it. If
+you move an entry yourself, the app leaves it as you set it; if you delete one,
+it is not added again. The app never deletes calendar entries.
 
 ## Usage
 
-Requires Python 3.9+ (standard library only — no third-party packages).
+Requires Python 3.9+ and nothing outside the standard library. `pdftotext`
+(poppler) or `pypdf` is used for PDFs if present.
 
 ```bash
-python3 quercus_digest.py --since-hours 30 --ahead-days 14 --out digest.json
+python3 quercus_digest.py fetch --workdir qd --state-file none
 ```
 
-Useful flags:
+That writes `qd/digest.json` and the extracted documents under `qd/docs/`. The
+daily task then runs two more steps:
+
+```bash
+python3 quercus_digest.py plan --workdir qd     # needs qd/todo.md and qd/events.json
+python3 quercus_digest.py finish --workdir qd   # writes qd/site/*.json and qd/final.md
+```
+
+Useful `fetch` flags:
 
 | flag | default | meaning |
-|------|---------|---------|
-| `--since-hours` | `30` | how far back counts as "new" |
+| --- | --- | --- |
+| `--state-file` | from the session | saved state to compare with (`none` = first run) |
+| `--calendar` | `no` | `yes` when the assistant has Google Calendar tools |
+| `--since-hours` | `30` | what counts as new on a first run |
 | `--ahead-days` | `14` | how far ahead to list upcoming work |
-| `--tz` | `America/Toronto` | timezone for all displayed times |
-| `--courses` | `dashboard` | `dashboard` (favorites) or `active` (all active enrollments) |
-| `--exclude` | — | regex of course names/codes to skip |
-| `--out` | stdout | write the JSON here instead of printing |
+| `--courses` | `dashboard` | `dashboard` (favourites) or `active` (all enrolments) |
+| `--exclude` | none | regex of course names or codes to skip |
+| `--no-files` | off | don't download or read documents |
+| `--reread` | off | read key documents again even if unchanged |
 
-Exit codes: **0** ok · **2** token missing/invalid/expired · **3** Quercus
-unreachable or failing.
+Exit codes: **0** ok, **2** token missing or expired, **3** Quercus unreachable,
+**4** bad input, **10** `plan` needs a calendar listing first.
 
 ### Authentication
 
 The script never stores a token. It gets one of two ways:
 
-1. **`QUERCUS_TOKEN` environment variable** — if set, it's sent as
-   `Authorization: Bearer <token>`.
-2. **Injected by a proxy** — in the cloud/scheduled setup, an HTTPS proxy adds
+1. **Injected by a proxy.** In the scheduled cloud session, an HTTPS proxy adds
    the `Authorization` header to requests for `q.utoronto.ca`, so the script
-   sends no token itself and never sees its value.
+   sends no token and never sees its value.
+2. **`QUERCUS_TOKEN` environment variable.** If set, it is sent as
+   `Authorization: Bearer <token>`, and only to the Quercus host.
 
 Create a token in Quercus at **Account → Settings → Approved Integrations →
 + New Access Token**.
 
-The script makes **GET requests only**, never follows redirects, and strips
-Canvas file `verifier` secrets from any URLs it echoes.
+### What it will not do
+
+- Every request is a `GET`. Nothing on Quercus is created, submitted or changed.
+- Files are fetched through Canvas's download-link call, which does not mark a
+  module item as viewed. Download links are short-lived secrets and are never
+  printed or saved.
+- It only looks at material your courses present to you (modules, syllabus page,
+  home page, announcements). It does not list course folders to find files an
+  instructor has not linked anywhere.
 
 ## Tests
 
-Offline — they spin up a local mock of the Canvas API, so no network or real
-token is needed:
+Offline: a local mock of Canvas serves courses, PDFs and Word files, and calendar
+results are simulated.
 
 ```bash
 python3 test_quercus_digest.py
 ```
 
-They check window filtering, Link-header pagination, 403/404 tolerance, HTML→text
-conversion, truncation flags, that **zero non-GET requests** are made, and that a
-token passed in never appears in the output.
+They cover change tracking (replaced file, re-added file, edited page), document
+reading, the date checks, calendar planning and bookkeeping, that no request is
+anything but a `GET`, and that no token or download link reaches any output.
 
 ## The daily task
 
-`scheduled-task/` documents how a scheduled Claude session runs this unattended:
+`scheduled-task/prompt.md` is the instruction text for the scheduled Claude task,
+with four placeholders:
 
-- `scheduled_prompt.md` — the full prompt the task fires each morning. It embeds
-  a copy of `quercus_digest.py` between `<<<QUERCUS_DIGEST_PY` markers with a
-  SHA-256; the run extracts it, verifies the checksum, runs it, reads the JSON,
-  and writes the to-do list. **The embedded copy must stay in sync with
-  `quercus_digest.py` at the repo root** — if you change the script, regenerate
-  this file and its checksum from `prompt_template.md`.
-- `prompt_template.md` — the prompt with a `@@SHA@@` placeholder, used to
-  regenerate `scheduled_prompt.md` after a script change.
+| placeholder | value |
+| --- | --- |
+| `@@COMMIT@@` | the commit of this repository whose script the task should run |
+| `@@SHA256@@` | SHA-256 of `quercus_digest.py` at that commit |
+| `@@SLUG@@` | id of the private page that holds `today.json` and `state.json` |
+| `@@PAGE_URL@@` | link to that page |
+
+The task downloads the pinned script, verifies the checksum, and refuses to run
+if it differs. To ship a change to the script, push it and update the commit and
+checksum in the task.
+
+`page/index.html` is the private page. It loads `today.json` from beside itself;
+the task republishes only the two JSON files each morning.
+
+**Where your data lives.** Nothing personal is stored in this repository. The
+saved state (course and item ids, the list of calendar entries) and today's list
+are files beside your private page. Anyone you share that page with can read
+both files.
+
+**Google Calendar.** The calendar connector has to be added to the scheduled task
+once, on the task's own settings page. Until then the task still runs: it lists
+the dates it found and keeps them waiting.
 
 ## Token renewal
 
-Since July 2026, Canvas caps **student** personal access tokens at **30 days**,
-and institutions can't extend that — so the token needs replacing about once a
-month. The digest reads its own token's expiry and starts flagging a renewal
-reminder when fewer than 5 days remain; if the token lapses, the run reports it
-(exit code 2) instead of failing silently.
+Canvas caps **student** access tokens at **30 days**, and institutions cannot
+extend that, so the token needs replacing about once a month. The digest reads
+its own token's expiry and adds a reminder when fewer than 6 days remain; if the
+token lapses, the run says so instead of failing silently.
 
-Renewal can't be fully automated: the new token has to be entered by a human
-(the API store the proxy reads from only accepts a human-entered value), and a
-self-renewing full-power token would defeat the 30-day expiry on purpose.
+Renewal is deliberately manual. A token that renewed itself would never expire
+in practice, which is what the 30-day limit exists to prevent, and it would
+leave an unattended credential with your full account permissions.
 
 ## Limitations
 
-- A personal token carries your **full account permissions** — keep it private
-  and set an expiry. This tool only ever reads, but the token itself can do more.
-- Materials are discovered through Modules: only the most recently added files
-  and pages, plus the current module, are checked per course, so an old item
-  re-posted today can be missed. It lists files by title — it does not download
-  or read file contents (e.g. PDFs).
-- Reading a Page logs a "view" in the instructor's access report (reading file
-  metadata does not), so Page reads are deliberately kept to a few per course.
-- A live run against Quercus is the only way to confirm course-specific behaviour.
+- A personal token carries your **full account permissions**. This tool only
+  reads, but keep the token private and let it expire.
+- Dates come from documents written for people, so the checks above are strict:
+  a date given only as "week 7" or "TBA" is not added, and a date in a table
+  whose month is in another cell may be sent to "Dates to confirm".
+- Reading a page logs a view in the instructor's access report (reading a file
+  through the download-link call does not), so page reads are kept to the
+  schedule-type pages, the newest few and the current module.
+- Edits to a page are noticed only for pages the script reads. Files and module
+  items are always compared in full.

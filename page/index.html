@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quercus today</title>
+<meta name="claude:search" content="A daily coursework page for a university student. It shows today's to-do checklist, the exam and deadline dates coming up, and when the list was last refreshed from the course site. One narrow column with a checklist and a dated agenda, in light or dark. Also called a course digest, study planner or morning brief.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+/* One narrow column: the date, today's checklist, then a dated agenda with the date in a mono gutter. */
+:root {
+  --paper: #f4f6f5;
+  --card: #ffffff;
+  --ink: #17201b;
+  --muted: #5a6860;
+  --line: #d6ddd9;
+  --accent: #1f6f4a;
+  --accent-soft: #e2efe7;
+  --warn: #8f5200;
+  --warn-soft: #fbefd9;
+  --display: "IBM Plex Sans Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+  --body: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #111614; --card: #171e1b; --ink: #e6ebe8; --muted: #98a69e; --line: #27322d;
+    --accent: #72cf9d; --accent-soft: #1b2b23; --warn: #e9b05a; --warn-soft: #2c2415;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #111614; --card: #171e1b; --ink: #e6ebe8; --muted: #98a69e; --line: #27322d;
+  --accent: #72cf9d; --accent-soft: #1b2b23; --warn: #e9b05a; --warn-soft: #2c2415;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 400 16px/1.5 var(--body);
+}
+main { max-width: 720px; margin: 0 auto; padding: 28px 18px 56px; display: flex; flex-direction: column; gap: 26px; }
+a { color: var(--accent); text-underline-offset: 2px; }
+a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+.top { display: flex; flex-direction: column; gap: 6px; }
+.eyebrow { font: 500 12px/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+h1 { font: 600 clamp(30px, 8vw, 44px)/1.05 var(--display); margin: 0; text-wrap: balance; }
+.headline { font-size: 17px; margin: 0; max-width: 60ch; text-wrap: balance; }
+
+.notice { background: var(--warn-soft); color: var(--warn); border-radius: 10px; padding: 12px 14px; font-size: 15px; }
+.notice a { color: inherit; }
+
+section { display: flex; flex-direction: column; gap: 10px; }
+h2 { font: 600 13px/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+     margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.list li { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; overflow-wrap: anywhere; }
+.list li.sub { padding-left: 30px; color: var(--muted); font-size: 15px; }
+.list li .dot { flex: none; width: 20px; text-align: center; color: var(--muted); }
+.list input[type="checkbox"] { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--accent); }
+.list li.done span.txt { color: var(--muted); text-decoration: line-through; }
+p.txt { margin: 0; overflow-wrap: anywhere; }
+.small { color: var(--muted); font-size: 14px; }
+
+.agenda { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.agenda li { display: grid; grid-template-columns: 74px 1fr; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.agenda li:last-child { border-bottom: 0; }
+.when { font-family: var(--mono); font-variant-numeric: tabular-nums; line-height: 1.15; }
+.when .dow { display: block; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.when .day { display: block; font-size: 22px; font-weight: 500; }
+.when .mon { display: block; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.what { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.what .title { font-weight: 600; overflow-wrap: anywhere; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: 14px; color: var(--muted); }
+.chip { font: 500 12px/1 var(--mono); padding: 4px 7px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+.chip.plain { background: transparent; border: 1px solid var(--line); color: var(--muted); }
+.chip.wait { background: var(--warn-soft); color: var(--warn); }
+
+footer { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+footer .chip { font-size: 12px; }
+.empty { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; color: var(--muted); }
+@media (max-width: 400px) { .agenda li { grid-template-columns: 62px 1fr; gap: 10px; } }
+</style>
+</head>
+<body>
+<main id="app">
+  <div class="top">
+    <span class="eyebrow">Quercus today</span>
+    <h1 id="date">Loading</h1>
+    <p class="headline" id="headline">Fetching the latest list.</p>
+  </div>
+</main>
+<script>
+"use strict";
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const DAYS = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+const KIND = { exam: "Exam", test: "Test", quiz: "Quiz", deadline: "Due", lab: "Lab", presentation: "Presentation", other: "Event" };
+let ticks = { date: "", done: [] };
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function parseDay(iso) {                       // "2027-02-25" as a local calendar day
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+function clock12(hhmm) {
+  const h = Number(hhmm.slice(0, 2)), m = hhmm.slice(3, 5);
+  return (h % 12 || 12) + ":" + m + (h < 12 ? " AM" : " PM");
+}
+// Inline formatting: [text](https://...), **bold**, *italic*. Everything else is plain text.
+function inline(parent, text) {
+  const re = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*|\*([^*\n]+)\*/g;
+  let last = 0, m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) parent.append(text.slice(last, m.index));
+    if (m[1] !== undefined) {
+      const a = el("a", "", m[1]);
+      a.href = m[2]; a.rel = "noopener";
+      parent.append(a);
+    } else if (m[3] !== undefined) parent.append(el("strong", "", m[3]));
+    else parent.append(el("em", "", m[4]));
+    last = re.lastIndex;
+  }
+  if (last < text.length) parent.append(text.slice(last));
+}
+function saveTicks() {
+  try { localStorage.setItem("quercus-today-ticks", JSON.stringify(ticks)); } catch (e) { /* storage unavailable */ }
+}
+function renderTodo(md, root) {
+  let section = null, list = null, n = 0;
+  const open = (title) => {
+    section = el("section");
+    if (title) section.append(el("h2", "", title));
+    list = null;
+    root.append(section);
+  };
+  for (const raw of md.split("\n")) {
+    const line = raw.replace(/\s+$/, "");
+    if (!line.trim()) continue;
+    const head = line.match(/^#{1,3}\s+(.*)$/);
+    if (head) { open(head[1]); continue; }
+    if (!section) open("");
+    const item = line.match(/^(\s*)- (?:\[( |x|X)\] )?(.*)$/);
+    if (item) {
+      if (!list) { list = el("ul", "list"); section.append(list); }
+      const li = el("li", item[1].length >= 2 ? "sub" : "");
+      const span = el("span", "txt");
+      inline(span, item[3]);
+      if (item[2] !== undefined) {
+        const id = "t" + (n++);
+        const box = el("input");
+        box.type = "checkbox"; box.id = id;
+        box.checked = ticks.done.includes(id) || item[2].toLowerCase() === "x";
+        li.classList.toggle("done", box.checked);
+        box.addEventListener("change", () => {
+          ticks.done = ticks.done.filter((x) => x !== id);
+          if (box.checked) ticks.done.push(id);
+          li.classList.toggle("done", box.checked);
+          saveTicks();
+        });
+        const label = el("label");
+        label.htmlFor = id; label.append(span);
+        li.append(box, label);
+      } else {
+        li.append(el("span", "dot", "\u2022"), span);
+      }
+      list.append(li);
+    } else {
+      list = null;
+      const p = el("p", "txt");
+      inline(p, line);
+      section.append(p);
+    }
+  }
+}
+function renderAgenda(items, root, thisYear) {
+  const section = el("section");
+  section.append(el("h2", "", "Dates ahead"));
+  if (!items.length) {
+    section.append(el("p", "small", "No exam or deadline dates on file yet. They appear here as your course outlines and announcements are read."));
+    root.append(section);
+    return;
+  }
+  const ul = el("ul", "agenda");
+  for (const it of items) {
+    const d = parseDay(it.date), li = el("li"), when = el("div", "when"), what = el("div", "what");
+    const year = d.getFullYear() === thisYear ? "" : " \u2019" + String(d.getFullYear()).slice(2);
+    when.append(el("span", "dow", DAYS[d.getDay()]), el("span", "day", String(d.getDate())), el("span", "mon", MONTHS[d.getMonth()] + year));
+    const title = el("div", "title");
+    if (it.url) { const a = el("a", "", it.title); a.href = it.url; a.rel = "noopener"; title.append(a); }
+    else title.textContent = it.title;
+    const meta = el("div", "meta");
+    if (it.course) meta.append(el("span", "chip", it.course));
+    meta.append(el("span", "chip plain", KIND[it.kind] || "Event"));
+    if (it.start) meta.append(el("span", "", clock12(it.start) + (it.end ? " to " + clock12(it.end) : "")));
+    else if (it.due) meta.append(el("span", "", "due " + clock12(it.due)));
+    if (it.location) meta.append(el("span", "", it.location));
+    meta.append(el("span", it.in_calendar ? "chip plain" : "chip wait", it.yours ? "you edited this" : it.in_calendar ? "in calendar" : "not in calendar yet"));
+    what.append(title, meta);
+    li.append(when, what);
+    ul.append(li);
+  }
+  section.append(ul);
+  root.append(section);
+}
+function render(data) {
+  const app = document.getElementById("app");
+  const day = parseDay(data.date);
+  document.getElementById("date").textContent = DAYS[day.getDay()] + " " + MONTHS[day.getMonth()] + " " + day.getDate();
+  const headline = (data.headline || "").replace(/^[^\p{L}\p{N}]*(?:\p{L}{3} \p{L}{3} \d{1,2}:\s*)?/u, "");
+  document.getElementById("headline").textContent = headline ? headline.charAt(0).toUpperCase() + headline.slice(1) : "Here is today's list.";
+  const st = data.status || {};
+  if (typeof st.token_days_left === "number" && st.token_days_left < 6) {
+    app.append(el("div", "notice", "Your Quercus access token expires " + (st.token_expires || "soon") + ". Create a new one in Quercus (Account, Settings, Approved Integrations) and ask Claude to update it, or the daily check will stop."));
+  }
+  if (ticks.date !== data.date) ticks = { date: data.date, done: [] };
+  renderTodo(data.todo_md || "", app);
+  renderAgenda(data.upcoming || [], app, day.getFullYear());
+  const foot = el("footer");
+  foot.append(el("span", "chip plain", "Checked " + (data.generated_local || "")));
+  if (st.courses) foot.append(el("span", "chip plain", st.courses + " courses"));
+  if (st.documents_read) foot.append(el("span", "chip plain", st.documents_read + " documents read"));
+  foot.append(el("span", st.calendar === "connected" ? "chip" : "chip wait", "Calendar " + (st.calendar || "not connected")));
+  if (typeof st.token_days_left === "number") foot.append(el("span", st.token_days_left < 6 ? "chip wait" : "chip plain", "Token: " + Math.max(0, Math.floor(st.token_days_left)) + " days left"));
+  app.append(foot);
+}
+function start(saved) {
+  try { ticks = JSON.parse(localStorage.getItem("quercus-today-ticks")) || ticks; } catch (e) { /* keep defaults */ }
+  if (saved && saved.date) ticks = saved;
+  if (!ticks || !Array.isArray(ticks.done)) ticks = { date: "", done: [] };
+  fetch("today.json", { cache: "no-store" })
+    .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+    .then(render)
+    .catch(() => {
+      document.getElementById("date").textContent = "No list yet";
+      document.getElementById("headline").textContent = "";
+      document.getElementById("app").append(el("div", "empty", "Today's list hasn't been published yet. It appears here after the next morning check."));
+    });
+}
+const hot = window.claude && window.claude.hot;
+if (hot && hot.snapshot) hot.snapshot(() => ticks);
+if (hot && hot.ready) hot.ready(start); else start((hot && hot.data) || {});
+</script>
+</body>
+</html>

@@ -1596,6 +1596,8 @@ def main():
                    [prop("abc101-quiz-1", "Quiz 1", QUIZ + timedelta(days=1), QUIZ_LINE, kind="quiz", confidence="low")], calendar=False)
     _, _, led, _ = planned(run)
     check(led["abc101-quiz-1"]["st"] == "gone", "a refused date for an entry the student removed does not bring it back")
+    check(q.cal_event_when({"start": {"date": "2027-13-45"}, "end": {"date": "x"}}, tz)[0] is None
+          and q.cal_event_when({"start": {"date": "2027-02-03"}}, tz)[0] == "2027-02-03", "a calendar entry with an impossible date is not given one")
     check(q.md_link("x", "javascript:alert(1)") == "x" and q.md_link("x", "https://a.b/c d") == "x" and q.md_link("x", "https://a.b/c)") == "x"
           and q.md_link("a [b]", "https://a.b/c") == "[a (b)](https://a.b/c)", "only plain web addresses become links")
     doubt_state = json.loads(json.dumps(fresh))

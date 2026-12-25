@@ -2577,7 +2577,10 @@ def cal_event_when(event, tz):
     if not isinstance(start, dict) or not isinstance(end, dict):
         return None, "", "", False
     if start.get("date"):
-        return str(start["date"])[:10], "", "", True
+        try:
+            return date.fromisoformat(str(start["date"])[:10]).isoformat(), "", "", True
+        except ValueError:
+            return None, "", "", False
     s, e = ts(start.get("dateTime")), ts(end.get("dateTime"))
     if not s:
         return None, "", "", False

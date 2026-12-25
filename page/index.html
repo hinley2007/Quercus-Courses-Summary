@@ -202,8 +202,13 @@ function renderAgenda(items, root, thisYear) {
     if (it.start) meta.append(el("span", "", clock12(it.start) + (it.end ? " to " + clock12(it.end) : "")));
     else if (it.due) meta.append(el("span", "", "due " + clock12(it.due)));
     if (it.location) meta.append(el("span", "", it.location));
-    meta.append(el("span", it.in_calendar ? "chip plain" : "chip wait", it.yours ? "you edited this" : it.in_calendar ? "in calendar" : "not in calendar yet"));
+    let state = it.yours ? "you edited this" : it.in_calendar ? "in calendar" : "not in calendar yet";
+    if (it.unconfirmed) state = "to confirm";
+    else if (it.calendar_stale) state = "calendar not updated yet";
+    meta.append(el("span", it.in_calendar && !it.unconfirmed && !it.calendar_stale ? "chip plain" : "chip wait", state));
     what.append(title, meta);
+    if (it.unconfirmed) what.append(el("div", "small", "Not verified: " + it.unconfirmed + "."));
+    if (it.doubt) what.append(el("div", "small", "A source may give a new date: " + it.doubt + " (not verified)."));
     li.append(when, what);
     ul.append(li);
   }
@@ -214,7 +219,7 @@ function render(data) {
   const app = document.getElementById("app");
   const day = parseDay(data.date);
   document.getElementById("date").textContent = DAYS[day.getDay()] + " " + MONTHS[day.getMonth()] + " " + day.getDate();
-  const headline = (data.headline || "").replace(/^[^\p{L}\p{N}]*(?:\p{L}{3} \p{L}{3} \d{1,2}:\s*)?/u, "");
+  const headline = (data.headline || "").replace(/^[^\p{L}\p{N}]*(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,? [a-z]{3,9}\.? \d{1,2}(?:st|nd|rd|th)?:\s*)?/iu, "");
   document.getElementById("headline").textContent = headline ? headline.charAt(0).toUpperCase() + headline.slice(1) : "Here is today's list.";
   const st = data.status || {};
   if (typeof st.token_days_left === "number" && st.token_days_left < 6) {

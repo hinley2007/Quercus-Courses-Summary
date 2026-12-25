@@ -34,33 +34,65 @@ course home page or syllabus page is followed to its newest version the same way
 
 **Reads documents.** Syllabus-type documents (syllabus, outline, schedules, exam
 details) are downloaded and their text extracted the first time they are seen and
-again whenever they are replaced. Newly posted files get a short read. A document
-that could not be read (a limit reached, a download cut short) is not marked as
-read: it is tried again on the next run. PDF, Word,
+again whenever they are replaced. Newly posted files get a short read. PDF, Word,
 PowerPoint, HTML and text files are supported; a scanned PDF without text is
 flagged so the assistant can look at the pages directly. UofT hides the Files and
 Pages tabs in most courses, so documents are found through Modules, the syllabus
 page and the course home page.
+
+What happens when a document cannot be read in full:
+
+- A reason that can pass (a per-run limit, a download cut short, a file locked
+  for now): it is not marked as read and is tried again on the next run. A new
+  file is tried on three runs, a damaged one three times.
+- A long document: the assistant gets the first 60,000 characters, and the next
+  180,000 are kept in a second file that it searches for dates.
+- A reason that will not pass (a spreadsheet or old Word format, a file over
+  25 MB, text beyond those limits): the reply names the document once under
+  "Not read in full", with a link, so you can open it yourself.
 
 **Puts dates in your calendar, carefully.** The assistant proposes dated events
 from what it read; the script then checks each one before anything is written:
 
 - the quoted wording must appear in the source document,
 - that wording must state this very date: the day next to its month ("Oct 22",
-  "22 October", "Feb 15-19", "2/25"), and any year in it must agree,
-- a weekday stated in the source must agree with the calendar date, and wording
-  without a month (a table row) is accepted only with a weekday,
+  "22 October", "12-Mar", "Feb 15-19", "2/25/2027"), or a week plus a weekday
+  ("Feb 22-26 ... Thursday"); any year in it must agree,
+- a weekday stated in the source must agree with the calendar date. Wording
+  without a month (a table row) is accepted only with a weekday, and only if the
+  nearest month heading above that row in the document is the right month; a
+  numeric date that reads two ways ("10/11") also needs a weekday,
 - a start time is used only if the wording states it and am/pm agree; otherwise
-  the date is added as an all-day entry and flagged,
+  the date is added as an all-day entry and flagged. A due time ("due March 12
+  at 11:59 pm") becomes an all-day entry with the time in its title,
 - a room is used only if it appears in the source,
 - the assistant must be sure the date applies to your course and section.
 
-Anything that fails is listed under "Dates to confirm" instead of being added.
+For a scanned PDF the wording and the room cannot be checked against any text:
+there the date is accepted only with a weekday that agrees with it.
+
+Anything that fails is kept out of the calendar and listed under "Dates to
+confirm" with its date, the reason and a link to the source. It stays in the
+reply for a week and on the page until the date has passed or the date is
+confirmed by a later reading. If the refused date concerns an event that is
+already in your calendar, the reply says that the calendar may be out of date.
+
 Each calendar entry is private, carries the source wording, a link and a tag
-(`quercusdigest id <key>`), so later runs update it rather than duplicate it. Only
-entries your own account created are recognised by that tag. If you move an entry
-yourself, the app leaves it as you set it; if you delete one, it is not added
-again. The app never deletes calendar entries.
+(`quercusdigest id <key>`). Every run first lists the app's own entries in your
+calendar, so it works from what the calendar really shows:
+
+- an entry the app made is recognised by its id, so you can add your own notes
+  to it. If you retitle it or write notes into it, later updates leave the text
+  alone and only move the entry;
+- if you move an entry yourself, the app leaves it as you set it and tells you
+  once when the source later gives another date;
+- if you delete one, it is not added again;
+- an entry from a run whose state was lost is taken back only if your own account
+  created it and the tag is the last line of its description;
+- a write that fails is tried again on the next runs; after four failures in a
+  row it is tried once a week and the reply asks you to add it by hand.
+
+The app never deletes calendar entries and never adds guests.
 
 ## Usage
 
@@ -93,8 +125,8 @@ Useful `fetch` flags:
 | `--reread` | off | read key documents again even if unchanged |
 
 Exit codes: **0** ok, **2** token missing or expired, **3** Quercus unreachable,
-**4** bad input, **5** unexpected error, **10** `plan` needs a calendar listing
-first, **11** `fetch` needs the saved state loaded first.
+**4** bad input or a bad command line, **5** unexpected error, **10** `plan` needs
+a calendar listing first, **11** `fetch` needs the saved state loaded first.
 
 ### Authentication
 
@@ -128,11 +160,12 @@ results are simulated.
 python3 test_quercus_digest.py
 ```
 
-They cover change tracking (replaced file, re-added file, edited page), document
-reading and its limits, the date and time checks, calendar planning and
-bookkeeping (paged listings, your own edits, failed calls), a saved state that is
-missing, damaged or unreadable, that no request is anything but a `GET`, and that
-no token or download link reaches any output.
+They cover change tracking (replaced file, re-added file, edited or locked page),
+document reading and its limits, the date and time checks, calendar planning and
+bookkeeping (paged listings, your own edits, failed calls, refused dates that stay
+visible, entries that must not be duplicated), a saved state that is missing,
+damaged or unreadable, that no request is anything but a `GET`, and that no token
+or download link reaches any output.
 
 ## The daily task
 
@@ -151,7 +184,8 @@ if it differs. To ship a change to the script, push it and update the commit and
 checksum in the task.
 
 `page/index.html` is the private page. It loads `today.json` from beside itself;
-the task republishes only the two JSON files each morning.
+the task republishes only the two JSON files each morning, so a change to
+`index.html` has to be published to the page once by hand.
 
 **Where your data lives.** Nothing personal is stored in this repository. The
 saved state (course and item ids, the list of calendar entries) and today's list
@@ -187,8 +221,17 @@ leave an unattended credential with your full account permissions.
 - Reading a page logs a view in the instructor's access report (reading a file
   through the download-link call does not), so page reads are kept to the
   schedule-type pages, the newest few and the current module.
-- Edits to a page are noticed for the pages the script reads, and for every page
-  in courses that show students their Pages list (most UofT courses do not).
-  Files and module items are always compared in full.
+- Edits to a page are noticed for the pages the script reads (schedule-type
+  pages, the newest few, the current module). In courses that show students
+  their Pages list (most UofT courses do not) an edit to any other module page
+  is noticed too. Files and module items are always compared in full.
 - A time or room that the source gives in a different place than the date is
   not put in the calendar entry; the entry is all-day and the list says so.
+- A time written without am/pm or minutes ("9-11") is not taken as a time.
+- Calendar behaviour was checked against the real Google Calendar connector for
+  creating, moving and listing entries. What Google's own editor does to an
+  entry's description when you edit it by hand was not checked; the app is
+  written to cope with HTML there.
+- If the same exam is announced under a new date and the assistant files it
+  under a new name instead of the existing one, a second entry is made and the
+  old one is reported as possibly removed; nothing is deleted for you.

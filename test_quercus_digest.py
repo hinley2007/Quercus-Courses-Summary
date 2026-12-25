@@ -656,7 +656,7 @@ def main():
           and st2["cal"]["ev"]["abc101-midterm"].get("id") is None and st2["cal"]["ev"]["abc101-midterm"]["tries"] == 1,
           "finish records ids from the transcript and keeps the failed one for a retry")
     final2 = r2.read("final.md")
-    check("2 calendar changes saved" in final2 and "could not save: ABC101 Midterm Test" in final2, "the reply is honest about the failure")
+    check("1 calendar change saved" in final2 and "could not save: ABC101 Midterm Test" in final2, "the reply is honest about the failure")
     check(st2["cal"].get("daily") != "evil1", "a stranger's event with our tag is not adopted")
 
     # ---------------------------------------------------------------- day 3: nothing changed
@@ -728,11 +728,12 @@ def main():
           "an entry from a lost run is adopted with its course and kind")
     check(cal["ev"]["b"]["st"] == "ok" and cal["ev"]["b"]["miss"] == 1 and cal["ev"]["c"]["miss"] == 0,
           "one listing without an entry is not yet proof that you deleted it")
-    q.reconcile(cal, listing, q.ZoneInfo("America/Toronto"), notes)
-    check(cal["ev"]["b"]["st"] == "gone", "missing from two full listings: not added again")
+    seen_now = q.reconcile(cal, listing, q.ZoneInfo("America/Toronto"), notes)
+    check(cal["ev"]["b"]["st"] == "ok" and cal["ev"]["b"]["miss"] == 2 and "b" in seen_now["missing"] and "c" not in seen_now["missing"],
+          "an entry the search no longer finds is not called deleted on that alone")
     listing["events"].append(listed("2", "b", "2030-01-11"))
-    q.reconcile(cal, listing, q.ZoneInfo("America/Toronto"), notes)
-    check(cal["ev"]["b"]["st"] == "ok", "an entry that turns up again is managed again")
+    seen_now = q.reconcile(cal, listing, q.ZoneInfo("America/Toronto"), notes)
+    check(cal["ev"]["b"]["miss"] == 0 and "b" not in seen_now["missing"], "an entry that turns up again is managed as before")
 
     # ---------------------------------------------------------------- plan: merging and safety rules
     def planning(ledger, sources, events, calls=(), daily="D1", calendar=True, degraded=False, **more):
@@ -968,11 +969,11 @@ def main():
                 fh.write(self.files[file_id])
             return True, len(self.files[file_id])
 
-    def look(api, cst, now=NOW, course=None, **opt):
+    def look(api, cst, now=NOW, course=None, new_files=25, **opt):
         opts = argparse.Namespace(**dict(dict(
             max_new_items=40, key_docs=4, file_checks=12, page_checks=5, page_chars=800, page_doc_chars=60000,
             key_doc_chars=60000, new_doc_chars=6000, max_file_mb=25, no_files=False, reread=False), **opt))
-        budgets = {"key": q.Budget(40, 250_000_000, 400000), "new": q.Budget(25, 250_000_000, 120000)}
+        budgets = {"key": q.Budget(40, 250_000_000, 400000), "new": q.Budget(new_files, 250_000_000, 120000)}
         base = {"id": 10, "code": "ABC101H1 S LEC0101", "kind": "course", "home": "modules", "syllabus_body": ""}
         return q.course_detail(api, q.Clock("America/Toronto", 14, now - timedelta(hours=24), now),
                                dict(base, **(course or {})), cst, opts, budgets,
@@ -1266,8 +1267,9 @@ def main():
     run = planning({}, {}, [{"key": "abc101-ps1", "course": "ABC101", "kind": "deadline", "title": "Problem Set 1", "source_id": "asg:9"}],
                    calendar=False, dated={"asg:9": quercus("Lab 3 report", QUIZ, course="XYZ202H1 S LEC0101", aid=9)})
     proc, plan, led, _ = planned(run)
-    check(led == {} and "looks like something else" in run.read("final.md") and "refused today" in proc.stdout,
-          "a source id that belongs to another Quercus item is refused, and its date is filed nowhere")
+    check(led["abc101-ps1"]["st"] == "confirm" and not led["abc101-ps1"].get("id") and "looks like something else" in run.read("final.md")
+          and "refused today" in proc.stdout and not any(o["key"] == "abc101-ps1" for o in plan["ops"]),
+          "a source id that belongs to another Quercus item is refused: its date is kept as unconfirmed, never written")
     exam = entry(id="E1", c="ABC101", k="exam", t="Final Exam", d=MID.isoformat(), s="09:00", e="12:00",
                  cal=[MID.isoformat(), "09:00", "12:00"])
     other_line = f"XYZ202 final exam: {long_date(QUIZ)}, 2:00 pm - 5:00 pm"
@@ -1401,14 +1403,15 @@ def main():
     q.reconcile(cal, full, tz, notes)
     q.reconcile(cal, full, tz, notes)
     check(q.tag_of(noted["description"]) is None and cal["ev"]["abc101-midterm"]["st"] == "ok"
-          and cal["ev"]["abc101-midterm"].get("kt") is True and len(notes["kept"]) == 1,
+          and cal["ev"]["abc101-midterm"].get("kt") == "notes" and len(notes["kept"]) == 1,
           "an entry the student wrote a note into stays ours to move, and its text becomes theirs to keep")
-    kept_text = dict(in_sync, kt=True)
-    run = planning({"abc101-midterm": dict(kept_text)}, {"ann:1": {"text": MID2_LINE}}, [moved_prop], calls=[listing_call([noted])])
-    _, plan, _, _ = planned(run)
-    args = next(o for o in plan["ops"] if o["key"] == "abc101-midterm")["args"]
-    check("summary" not in args and "description" not in args and args["startTime"] == f"{MID2}T18:10:00" and args["location"] == "EX200",
-          "an update to an entry with the student's text moves it without rewriting the text")
+    for kept, wants_title in (("notes", True), ("title", False), (True, False)):
+        run = planning({"abc101-midterm": dict(in_sync, kt=kept)}, {"ann:1": {"text": MID2_LINE}}, [moved_prop],
+                       calls=[listing_call([noted])])
+        _, plan, _, _ = planned(run)
+        args = next(o for o in plan["ops"] if o["key"] == "abc101-midterm")["args"]
+        check(("summary" in args) == wants_title and "description" not in args and args["startTime"] == f"{MID2}T18:10:00"
+              and args["location"] == "EX200", f"an update keeps the student's own text (kept: {kept})")
     check(q.tag_of(f"<p>Test: T (X)</p><p>When: x</p><br>{q.MARK} id abc-1<br>") == "abc-1"
           and q.tag_of(f"{q.MARK} id abc-1\nmy note") is None and not q.student_text(
               {"summary": q._plain(q.ev_summary(mid)), "description": q.ev_args("abc101-midterm", mid, "America/Toronto")["description"]}, mid),
@@ -1459,6 +1462,279 @@ def main():
         check(ops == [(wanted, "daily")], f"a to-do entry that is gone from the calendar is made again the same morning ({label})")
     run = planning({}, {}, [], calls=[listing_call([listed("D1", "daily", yesterday)])], cal={"daily_day": yesterday})
     check(planned(run)[3] == [("update_event", "daily")], "a to-do entry that is still there is moved to today")
+
+    # ---------------------------------------------------------------- third review: sources that disagree, lost records
+    ps1_q = entry(id="E7", c="ABC101", k="deadline", t="Problem Set 1", d=QUIZ.isoformat(), due="23:59", src="asg:7",
+                  url="https://q.example/courses/10/assignments/7", cal=[QUIZ.isoformat(), "", ""])
+    later = QUIZ + timedelta(days=7)
+    ext_line = f"The deadline for Problem Set 1 is extended to {long_date(later)}"
+    ext = prop("abc101-ps1", "Problem Set 1", later, ext_line)
+    run = planning({"abc101-ps1": dict(ps1_q)}, {"ann:1": {"text": ext_line, "title": "PS1 extension", "url": "https://q.example/a/1"}},
+                   [ext], calls=[listing_call([shown("E7", "abc101-ps1", ps1_q)])], dated={"asg:7": quercus("Problem Set 1", QUIZ)})
+    proc, _, led, ops = planned(run)
+    final = run.read("final.md")
+    check(led["abc101-ps1"]["d"] == QUIZ.isoformat() and led["abc101-ps1"].get("doubt", {}).get("d") == later.isoformat()
+          and ops == [("update_event", "daily")] and "but Quercus itself still lists" in final and q.day_label(later) in final
+          and "refused today" not in proc.stdout,
+          "an announcement that disagrees with the Quercus item is not dropped: the entry is flagged")
+    run = planning({"abc101-ps1": dict(led["abc101-ps1"])}, {}, [], calendar=False, dated={"asg:7": quercus("Problem Set 1", QUIZ)})
+    _, _, led2, _ = planned(run)
+    check(led2["abc101-ps1"].get("doubt", {}).get("d") == later.isoformat() and "Check which one is right" in run.read("final.md"),
+          "the flag outlives the next morning's Quercus sync")
+    run = planning({"abc101-ps1": dict(led["abc101-ps1"])}, {}, [], calendar=False, dated={"asg:7": quercus("Problem Set 1", later)})
+    _, _, led3, _ = planned(run)
+    check(led3["abc101-ps1"]["d"] == later.isoformat() and "doubt" not in led3["abc101-ps1"], "and goes when Quercus itself moves")
+    run = planning({"abc101-ps1": dict(ps1_q)}, {"ann:1": {"text": ext_line}}, [ext],
+                   calls=[listing_call([shown("E7", "abc101-ps1", ps1_q, later.isoformat())])],
+                   dated={"asg:7": quercus("Problem Set 1", QUIZ)})
+    _, _, led, ops = planned(run)
+    check(led["abc101-ps1"]["st"] == "user" and led["abc101-ps1"]["d"] == later.isoformat() and ops == [("update_event", "daily")]
+          and "doubt" not in led["abc101-ps1"],
+          "an entry the student already moved to the announced date is not moved back")
+
+    pairs = [("Lab 1 report", "Lab 01 Report", True), ("Homework 5", "HW05", True), ("Term Test 1", "Term Test (Feb 25)", True),
+             ("Midterm 1", "Midterm - 15%", True), ("Assignment 2", "Assignment #02 (due Feb 12)", True),
+             ("Lab 1", "Lab 10", False), ("Problem Set 1", "Lab 3 report", False), ("Quiz", "Quiz 4", True)]
+    wrong = [(mine, theirs) for mine, theirs, same in pairs
+             if (q.item_mismatch({"t": mine, "c": "ABC101"}, {"title": theirs, "course": "ABC101H1 S"}) is None) != same]
+    check(not wrong and q.item_mismatch({"t": "Lab 1", "c": "XYZ202"}, {"title": "Lab 1", "course": "ABC101H1 S"}),
+          f"a Quercus item is matched by its number, however it is written: {wrong}")
+
+    labs = [prop("abc101-lab", f"Lab {n}", QUIZ + timedelta(days=7 * n), f"Lab {n} | {(QUIZ + timedelta(days=7 * n)).day}", kind="lab", weekday="")
+            for n in range(1, 5)]
+    run = planning({}, {"ann:1": {"text": "\n".join(lab["quote"] for lab in labs)}}, labs, calendar=False)
+    proc, _, led, _ = planned(run)
+    check(sorted(e["t"] for e in led.values() if e["st"] == "confirm") == ["Lab 1", "Lab 2", "Lab 3", "Lab 4"]
+          and proc.stdout.count("refused today:") == 4, "several refused dates under one key are all kept")
+    plain = prop("abc101-quiz-1", "Quiz 1", QUIZ, QUIZ_LINE, kind="quiz")
+    room_line = f"Quiz 1: {long_date(QUIZ)}, 2:10 pm - 3:00 pm in BA1130"
+    full = prop("abc101-quiz-1", "Quiz 1", QUIZ, room_line, kind="quiz", start="14:10", end="15:00", location="BA1130")
+    run = planning({}, {"ann:1": {"text": QUIZ_LINE + "\n" + room_line}}, [plain, full], calendar=False)
+    _, _, led, _ = planned(run)
+    check(led["abc101-quiz-1"]["s"] == "14:10" and led["abc101-quiz-1"]["loc"] == "BA1130",
+          "one key listed twice for one day keeps the fuller mention")
+    slip = prop("abc101-midterm", "Midterm Test", MID, MID_LINE, kind="test", start="18:00", end="20:00", location="EX100")
+    run = planning({}, {"ann:1": {"text": MID_LINE}}, [slip], calendar=False)
+    proc, _, led, _ = planned(run)
+    check("refused today: ABC101 Midterm Test" in proc.stdout and "the date itself was accepted" in proc.stdout
+          and led["abc101-midterm"]["s"] == "" and "run plan once more" in proc.stdout,
+          "a time that was left out is shown to the assistant, so that it can be corrected the same morning")
+    again_out = planned(run)[0].stdout
+    check("already corrected once" in again_out and "run plan once more" not in again_out, "the invitation to correct the list is given once a morning")
+    many = [prop(f"abc101-hw-{n}", f"Homework {n}", QUIZ, f"Homework {n} due {long_date(QUIZ)}") for n in range(1, 406)]
+    run = planning({}, {"ann:1": {"text": "\n".join(m["quote"] for m in many)}}, many, calendar=False)
+    planned(run)
+    check("5 more dated items were listed" in run.read("final.md"), "items beyond what one run takes in are counted, not dropped silently")
+
+    cal = {"ev": {"abc101-quiz-1": dict(waiting_ent)}, "daily": None}
+    q.reconcile(cal, {"complete": True, "start": TODAY.isoformat(), "end": (TODAY + timedelta(days=333)).isoformat(),
+                      "events": [listed("G2", "abc101-quiz-1", QUIZ.isoformat(),
+                                        description=f"Quiz: Quiz 1 (ABC101)\nWhen: x\n\n{q.MARK} id abc101-quiz-1")]}, tz, {"kept": []})
+    check(cal["ev"]["abc101-quiz-1"]["id"] == "G2" and cal["ev"]["abc101-quiz-1"]["st"] == "ok",
+          "an entry that exists in the calendar is taken on even where the memory only holds an unconfirmed date")
+
+    # an entry the listing no longer shows: ask for it by id before calling it deleted
+    run = planning({"abc101-midterm": dict(in_sync)}, {}, [], calls=[listing_call([])])
+    _, plan, led, ops = planned(run)
+    check(ops == [("update_event", "daily")] and led["abc101-midterm"]["miss"] == 1 and led["abc101-midterm"]["st"] == "ok",
+          "one list without an entry proves nothing yet")
+    own_text = {"id": "E1", "summary": "📚 ABC101 Midterm Test", "description": "Bring a calculator.",
+                "start": {"dateTime": at_local(MID, "18:10")}, "end": {"dateTime": at_local(MID, "20:00")}}
+    for label, answer, error, want in (
+            ("its text was replaced", json.dumps(own_text), False, ("ok", "notes", 2, True)),
+            ("it was retitled too", json.dumps(dict(own_text, summary="Midterm!!")), False, ("ok", "title", 2, True)),
+            ("the list only missed it", json.dumps(dict(own_text, description=f"Test: Midterm Test (ABC101)\n{q.MARK} id abc101-midterm")), False,
+             ("ok", None, 0, False)),
+            ("it was moved as well", json.dumps(dict(own_text, start={"dateTime": at_local(MID2, "18:10")}, end={"dateTime": at_local(MID2, "20:00")})),
+             False, ("user", "notes", 2, True)),
+            ("it was deleted", "The requested event could not be found or has been deleted.", True, ("gone", None, 2, False))):
+        run = planning({"abc101-midterm": dict(in_sync, miss=1)}, {}, [], calls=[listing_call([])])
+        _, plan, led, ops = planned(run)
+        probe = next((o for o in plan["ops"] if o["key"] == "abc101-midterm"), {})
+        run.say(tool_call("p1", "mcp__Google_Calendar__update_event", probe.get("args", {}), answer, error=error))
+        run.cmd("finish")
+        after = json.loads(run.read("site/state.json"))["cal"]["ev"]["abc101-midterm"]
+        final = run.read("final.md")
+        check(probe.get("args") == {"eventId": "E1", "visibility": "private"}
+              and (after["st"], after.get("kt"), after.get("miss", 0)) == want[:3] and ("you rewrote this entry" in final) == want[3]
+              and ("removed this entry" in final) == (want[0] == "gone") and ("you changed this entry" in final) == (want[0] == "user")
+              and "calendar change" not in final,
+              f"an entry missing from two lists is asked for by its id ({label})")
+    run = planning({"abc101-midterm": dict(in_sync, miss=4, kt="notes")}, {"ann:1": {"text": MID2_LINE}}, [moved_prop], calls=[listing_call([])])
+    _, plan, _, _ = planned(run)
+    args = next(o for o in plan["ops"] if o["key"] == "abc101-midterm")["args"]
+    check("summary" not in args and "description" not in args and args["startTime"] == f"{MID2}T18:10:00",
+          "an entry the list does not show is moved without writing any text into it")
+
+    lab1 = prop("abc101-lab-1", "Lab 1", QUIZ, f"Lab 1: {long_date(QUIZ)}", kind="lab")
+    old_args = q.ev_args("abc101-lab", q.normalise_event(dict(lab1, key="abc101-lab"), {"dated": {}, "sources": {"ann:1": {"text": lab1["quote"]}}},
+                                                         TODAY, tz)[0], "America/Toronto")
+    run = planning({}, {"ann:1": {"text": lab1["quote"]}}, [lab1],
+                   calls=[listing_call([]), tool_call("c1", "mcp__Google_Calendar__create_event", old_args,
+                                                      json.dumps({"id": "evOLD", "start": {"date": QUIZ.isoformat()},
+                                                                  "end": {"date": QUIZ.isoformat()}}), late=3)])
+    _, _, led, ops = planned(run)
+    check(not any(o[0] == "create_event" and o[1] != "daily" for o in ops) and led.get("abc101-lab", {}).get("id") == "evOLD",
+          "an entry created before the list was corrected is found again under its old key")
+
+    # what the reply and the page must carry
+    run = planning({"abc101-midterm": dict(in_sync)}, {"ann:1": {"text": MID2_LINE}}, [moved_prop],
+                   calls=[listing_call([shown("E1", "abc101-midterm", in_sync, at_local(MID, "18:10"), at_local(MID, "20:00"))])],
+                   unread=[{"course": "ABC101", "title": "Course Schedule.xlsx", "reason": "not a readable document type",
+                            "url": "https://q.example/x"}])
+    _, plan, _, _ = planned(run)
+    run.say(tool_call("u1", "mcp__Google_Calendar__update_event", plan["ops"][0]["args"], "Backend error", error=True))
+    run.say(tool_call("u2", "mcp__Google_Calendar__update_event", plan["ops"][1]["args"], json.dumps({"id": "D1"})))
+    run.cmd("finish")
+    page = json.loads(run.read("site/today.json"))
+    check("## Not read in full" in run.read("final.md") and "Course Schedule.xlsx" in page["todo_md"]
+          and "[Open it yourself](https://q.example/x)" in page["todo_md"] and "## Calendar" in page["todo_md"]
+          and page["upcoming"][0].get("calendar_stale") is True and "could not save" in page["todo_md"],
+          "unread documents and a failed update reach the reply and the page")
+    removed2 = entry(id="E5", c="ABC101", k="quiz", t="Quiz 1", d=QUIZ.isoformat(), st="gone")
+    run = planning({"abc101-quiz-1": dict(removed2)}, {"ann:1": {"text": QUIZ_LINE}},
+                   [prop("abc101-quiz-1", "Quiz 1", QUIZ + timedelta(days=1), QUIZ_LINE, kind="quiz", confidence="low")], calendar=False)
+    _, _, led, _ = planned(run)
+    check(led["abc101-quiz-1"]["st"] == "gone", "a refused date for an entry the student removed does not bring it back")
+    check(q.md_link("x", "javascript:alert(1)") == "x" and q.md_link("x", "https://a.b/c d") == "x" and q.md_link("x", "https://a.b/c)") == "x"
+          and q.md_link("a [b]", "https://a.b/c") == "[a (b)](https://a.b/c)", "only plain web addresses become links")
+    doubt_state = json.loads(json.dumps(fresh))
+    doubt_state["cal"]["ev"]["abc101-midterm"]["doubt"] = {"d": MID2.isoformat(), "s": "18:10", "e": "20:00", "why": "not sure"}
+    doubt_state["cal"]["ev"]["abc101-old-quiz"] = dict(entry(id="E8", c="ABC101", k="quiz", t="Quiz 9", d=QUIZ.isoformat()), st="gone")
+    proc, _, dig_d = fetch_with("ok", json.dumps(doubt_state))
+    known_d = dig_d["calendar"]["known_events"]
+    check(next(k for k in known_d if k["key"] == "abc101-midterm").get("may_have_changed"), "a doubted date is marked for the assistant")
+    check(any(k.get("removed_by_student") for k in known_d)
+          and f"known upcoming dates: {sum(1 for k in known_d if not k.get('removed_by_student'))}." in proc.stdout,
+          "an entry the student removed is handed over, but not counted as a known date")
+    long_api = Scripted({"announcements": (200, [{"id": 5, "context_code": "course_10", "title": "Exam details", "posted_at": at(hours=-2),
+                                                  "message": "<p>" + "word " * 3000 + "</p>", "html_url": "https://q.example/a/5"}])})
+    told_long = []
+    ann_out = q.announcements(long_api, q.Clock("America/Toronto", 14, NOW - timedelta(hours=24), NOW),
+                              [{"id": 10, "code": "ABC101H1 S LEC0101"}], 8000, [], {}, told_long)
+    check(ann_out["new"][0]["text_truncated"] and [u["title"] for u in told_long] == ['announcement "Exam details"'],
+          "a long announcement that was cut is named")
+
+    # ---------------------------------------------------------------- third review: documents
+    link_routes = {"courses/10/modules": one_module([item(1000, "ExternalUrl", "Course Syllabus", external_url="https://docs.example.org/d/1"),
+                                                     item(1002, "ExternalUrl", "Exam Schedule", external_url="https://q.example/courses/10/files/302/download?wrap=1"),
+                                                     item(1001, "Page", "Lab Schedule", page_url="lab-schedule")]),
+                   "courses/10/files/302": meta(302, "exams.pdf"),
+                   "courses/10/pages/lab-schedule": (200, {"title": "Lab Schedule", "created_at": at(days=-9), "updated_at": at(days=-9),
+                                                           "body": '<p>See <a href="/courses/10/files/300/download">AAA100_W27.pdf</a></p>'}),
+                   "courses/10/files/300": meta(300, "AAA100_W27.pdf"), "courses/10/files/301": meta(301, "ABC101_W27.pdf"),
+                   "courses/10/assignments": (200, [])}
+    tab = {"syllabus_body": '<p><a href="/courses/10/files/301/download">ABC101_W27.pdf</a></p>'}
+    out = look(Scripted(link_routes, {300: pdf, 301: pdf, 302: pdf}), None, course=tab)
+    again = look(Scripted(link_routes, {300: pdf, 301: pdf, 302: pdf}), out["state"], course=tab)
+    check({"doc:10:L300", "doc:10:L301", "doc:10:L302"} <= {d["source_id"] for d in out["docs"] if d.get("path")}
+          and [u["title"] for u in out["unread"]] == ["Course Syllabus"] and out["unread"][0]["url"] == "https://docs.example.org/d/1"
+          and not again["unread"] and not [d for d in again["docs"] if d.get("path")],
+          "a syllabus that is only linked is read where it is a file, and named once where it lives outside Quercus")
+
+    no_v = json.loads(state_text)
+    no_v.pop("v")
+    State.scenario = "A"
+    proc, run_u, dig_u = fetch_with("ok", json.dumps(no_v))
+    _, run_u2, dig_u2 = fetch_with("ok", json.dumps(run_u["state"]))
+    check("older version" in proc.stdout and {"doc:10:1000", "syl:10", "doc:10:L300"} <= {d["source_id"] for d in dig_u["documents"]}
+          and run_u["reread"] == [] and run_u["state"]["v"] == q.MEMORY_VERSION and not dig_u2["documents"],
+          "a memory written by an older version reads its documents once more, and only once")
+
+    many_new = {"courses/10/modules": one_module([item(1000 + n, "File", f"Week {n} handout.pdf", content_id=100 + n) for n in range(4)]),
+                **{f"courses/10/files/{100 + n}": meta(100 + n, f"Week {n} handout.pdf", created_at=at(hours=-2)) for n in range(4)},
+                "courses/10/assignments": (200, [])}
+    state, waited, got = dict(empty, nm=3), [], 0
+    for _ in range(5):
+        slow = look(Scripted(many_new, {100 + n: pdf for n in range(4)}), state, new_files=1)   # one new file fits into a run
+        waited.append(sorted(m["title"] for m in slow["res"]["new_or_changed_materials"] if "three runs" in m.get("note", "")))
+        got += len([d for d in slow["docs"] if d.get("path")])
+        state = slow["state"]
+    check(waited == [[], [], [], [], []] and got == 4, f"a new file that only waits for its turn is never given up: {waited}, {got} read")
+
+    gap = json.loads(json.dumps(fresh))
+    gap["saved"] = gap["t"]["ann"] = gap["courses"]["10"]["t"] = gap["courses"]["10"]["seen"] = at(days=-5)
+    _, run_g, _ = fetch_with("ann500", json.dumps(gap))
+    _, run_g2, _ = fetch_with("asg500", json.dumps(gap))
+    check(run_g["state"]["t"]["ann"] == gap["t"]["ann"] and run_g2["state"]["courses"]["10"]["t"] == gap["courses"]["10"]["t"],
+          "after days without any run, one failed call does not skip what was posted meanwhile")
+
+    refused_dl = Scripted({"courses/10/modules": one_module([item(1000, "File", "Course Syllabus.pdf", content_id=100)]),
+                           "courses/10/files/100": meta(100, "Course Syllabus.pdf"), "courses/10/assignments": (200, [])})
+    state, told_runs = None, []
+    for _ in range(4):
+        tried = look(refused_dl, state)
+        told_runs.append([u["reason"] for u in tried["unread"]])
+        state = tried["state"]
+    check(told_runs == [[], [], ["could not be downloaded on three runs"], []] and state["docs"].get("100") == 1,
+          f"a key document that cannot be downloaded is given up after three runs and named: {told_runs}")
+    one_pdf = {"courses/10/modules": one_module([item(1000, "File", "Course Syllabus.pdf", content_id=100)]),
+               "courses/10/files/100": meta(100, "Course Syllabus.pdf"), "courses/10/assignments": (200, [])}
+    real_extract = q.extract_pdf
+    try:
+        for pages_n, text_out, want in ((30, "", "a scan of 30 pages"), (12, "", None),
+                                        (80, "Course outline\n" + "word " * 3000, "only its first 80 pages"),
+                                        (79, "Course outline\n" + "word " * 3000, None)):
+            q.extract_pdf = lambda path, max_pages=80, _t=text_out, _n=pages_n: (_t, _n)
+            got = look(Scripted(one_pdf, {100: pdf}), None)
+            check([u["reason"][:len(want or "")] for u in got["unread"]] == ([want] if want else []),
+                  f"a PDF of {pages_n} pages that is not looked at in full is named: {[u['reason'] for u in got['unread']]}")
+    finally:
+        q.extract_pdf = real_extract
+    wide_text = ("Course outline\n" + ("x" + " " * 400 + "\n") * 700).encode()
+    wide = Scripted({"courses/10/modules": one_module([item(1000, "File", "Course Outline.txt", content_id=100)]),
+                     "courses/10/files/100": meta(100, "Course Outline.txt", **{"content-type": "text/plain"}),
+                     "courses/10/assignments": (200, [])}, {100: wide_text})
+    check([u["reason"][:9] for u in look(wide, None)["unread"]] == ["very long"], "a document cut before it was tidied is named too")
+
+
+    # ---------------------------------------------------------------- third review: smaller rules that had no test
+    kept_flags = q.sanitise_state({q.STATE_KEY: 2, "saved": at(), "cal": {"ev": {
+        "a": dict(entry(id="E1", c="ABC101", t="Quiz 1", d=QUIZ.isoformat()), kt="notes"),
+        "b": dict(entry(id="E2", c="ABC101", t="Quiz 2", d=QUIZ.isoformat()), kt="title"),
+        "c": dict(entry(id="E3", c="ABC101", t="Quiz 3", d=QUIZ.isoformat()), kt=True),
+        "d": dict(entry(id="E4", c="ABC101", t="Quiz 4", d=QUIZ.isoformat()), kt="yes")}}})["cal"]["ev"]
+    check([kept_flags[k].get("kt") for k in "abcd"] == ["notes", "title", True, None],
+          "the memory keeps what the student changed in an entry")
+    old_confirm = dict(waiting_ent, d=(TODAY - timedelta(days=1)).isoformat())
+    old_doubt = dict(in_sync, doubt={"d": (TODAY - timedelta(days=1)).isoformat(), "s": "", "e": "", "why": "x", "since": TODAY.isoformat()})
+    run = planning({"abc101-quiz-1": old_confirm, "abc101-midterm": old_doubt}, {}, [], calendar=False)
+    _, _, led, _ = planned(run)
+    check("abc101-quiz-1" not in led and "doubt" not in led["abc101-midterm"], "a refused date and a doubt that have passed are dropped")
+    low_quiz = prop("abc101-quiz-1", "Quiz 1", QUIZ, QUIZ_LINE, kind="quiz", confidence="low")
+    early = (TODAY - timedelta(days=3)).isoformat()
+    run = planning({"abc101-quiz-1": dict(waiting_ent, since=early)}, {"ann:1": {"text": QUIZ_LINE}}, [low_quiz], calendar=False)
+    _, _, led, _ = planned(run)
+    check(led["abc101-quiz-1"]["since"] == early, "the week of reminders does not start again when the same date is refused again")
+    lows = [prop(f"abc101-quiz-{n}", f"Quiz {n}", QUIZ + timedelta(days=n), f"Quiz {n}: {long_date(QUIZ + timedelta(days=n))}", kind="quiz",
+                 confidence="low") for n in range(1, 16)]
+    run = planning({}, {"ann:1": {"text": "\n".join(low["quote"] for low in lows)}}, lows, calendar=False,
+                   unread=[{"course": "ABC101", "title": f"Schedule {n}.xlsx", "reason": "not a readable document type", "url": ""} for n in range(11)])
+    planned(run)
+    final = run.read("final.md")
+    check("- and 3 more" in final.split("## Not read in full")[0] and "- and 3 more" in final.split("## Not read in full")[1]
+          and final.count(": not in your calendar") == 12 and final.count("not a readable document type") == 8,
+          "both lists are capped, and say how many more there are")
+    edited_doubt = dict(in_sync, st="user", doubt={"d": MID2.isoformat(), "s": "18:10", "e": "20:00", "why": "not sure", "since": TODAY.isoformat(),
+                                                    "from": "Announcement", "url": ""})
+    run = planning({"abc101-midterm": edited_doubt}, {}, [], calendar=False)
+    planned(run)
+    check("may give a new date" in run.read("final.md"), "a doubt is shown for an entry the student moved as well")
+    open_end = prop("abc101-quiz-1", "Quiz 1", QUIZ, QUIZ_LINE, kind="quiz", start="16:10", confidence="low")
+    run = planning({}, {"ann:1": {"text": QUIZ_LINE}}, [open_end], calendar=False)
+    planned(run)
+    check("4:10 PM:" in run.read("final.md") and "5:10 PM" not in run.read("final.md"), "an end time nobody stated is not shown")
+    far = prop("abc101-quiz-9", "Quiz 9", TODAY + timedelta(days=340), "Quiz 9 some day", kind="quiz", confidence="low")
+    run = planning({}, {"ann:1": {"text": "Quiz 9 some day"}}, [far], calendar=False)
+    _, _, led, _ = planned(run)
+    check(led == {}, "a refused date beyond the planning window is not kept")
+    reworded = dict(in_sync, src="doc:10:1000", q=MID_LINE)
+    new_wording = f"Term Test (midterm) - {MID:%B} {MID.day} ({MID:%A}), 6:10 pm - 8:00 pm, EX100"
+    for text_now, flagged in ((new_wording, False), ("Nothing about the test any more.", True),
+                              (f"Lecture 12 - {MID:%B} {MID.day}, 9:10 am", True)):
+        run = planning({"abc101-midterm": dict(reworded)}, {"doc:10:1000": {"text": text_now}}, [], calendar=False, reread=["doc:10:1000"])
+        planned(run)
+        check(("Possibly removed" in run.read("final.md")) == flagged, f"a line that was only re-worded is not reported as removed ({text_now[:24]})")
 
     # ---------------------------------------------------------------- failures
     State.mode = "401"

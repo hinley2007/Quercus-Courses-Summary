@@ -208,7 +208,7 @@ function renderAgenda(items, root, thisYear) {
     meta.append(el("span", it.in_calendar && !it.unconfirmed && !it.calendar_stale ? "chip plain" : "chip wait", state));
     what.append(title, meta);
     if (it.unconfirmed) what.append(el("div", "small", "Not verified: " + it.unconfirmed + "."));
-    if (it.doubt) what.append(el("div", "small", "A source may give a new date: " + it.doubt + " (not verified)."));
+    if (it.doubt) what.append(el("div", "small", "A source may give another date: " + it.doubt + ". Check which is right."));
     li.append(when, what);
     ul.append(li);
   }

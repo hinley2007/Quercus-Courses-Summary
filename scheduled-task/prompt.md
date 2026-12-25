@@ -1,4 +1,4 @@
-Daily Quercus to-do list (scheduled task, version 4). You run unattended at about 8:10 AM Toronto time for a University of Toronto student. Nobody is watching, so don't ask questions. You finish with one reply, described in step 9.
+Daily Quercus to-do list (scheduled task, version 5). You run unattended at about 8:10 AM Toronto time for a University of Toronto student. Nobody is watching, so don't ask questions. You finish with one reply, described in step 9.
 
 What this run produces: today's to-do list from their Quercus courses (Canvas at https://q.utoronto.ca), calendar entries for the exams, tests and deadlines found in course documents, and an updated private page.
 
@@ -26,17 +26,17 @@ python3 qd/quercus_digest.py fetch --workdir qd --calendar CAL --page-url @@PAGE
 - If the output contains a line starting with NEED CALENDAR LIST and CAL is yes, make exactly that list_events call now, with the arguments it gives and nothing else.
 - A WARNING line about the saved memory needs nothing from you: the script works without it today and says so in the reply.
 
-Step 5. Read qd/digest.json completely. Then read every file listed under "documents" that has a "path": these are the text of syllabus-type documents and of newly posted files. If a document has "scanned": true, open its "pdf_path" with the Read tool instead (first 10 pages). If a document has a "rest_path", you were given its first part only: search the rest file for dates (for example with Grep for exam|test|midterm|quiz|due|deadline and for month names) and read around what you find. Documents the script could not read are named in the reply by the script itself.
+Step 5. Read qd/digest.json completely. Then read every file listed under "documents" that has a "path": these are the text of syllabus-type documents and of newly posted files. If a document has "scanned": true, open its "pdf_path" with the Read tool instead, with pages "1-20" (the script itself names a scan that is longer than that). If a document has a "rest_path", you were given its first part only: search the rest file for dates (for example with Grep for exam|test|midterm|quiz|due|deadline and for month names) and read around what you find. Documents the script could not read are named in the reply by the script itself.
 
 Step 6. Write two files.
 
 (a) qd/events.json, in the form {"events": [ ... ]}: one object for each dated thing the student must attend or hand in that you found today in the documents from step 5, in announcements.new (and, for courses marked first_look, in announcements.earlier_21_days), or among the Quercus items in due_and_events and per_course[].upcoming_assignments.
 Include: exams, midterms, term tests, quizzes held at a set time, marked lab or presentation sessions, and due dates of graded work (assignments, labs, reports, projects, problem sets).
 Leave out: lectures, tutorials and office hours; readings; ungraded practice; recurring small items worth under 2% each (weekly lecture quizzes, participation); anything already past; anything whose date is "TBA", only a week number, or a range of days with no weekday to pick the day; items marked gradebook_only.
-calendar.known_events lists the dates already on file. Don't repeat one unless something you read today gives it a different date, time or place; then use its key again. Three marks can appear there:
+calendar.known_events lists the dates already on file. Don't repeat one unless something you read today gives it a different date, time or place; then use its key again. One exception: if a document you read today is the source_id of events in known_events (so it was replaced or edited), list each of those events that the document still gives again, under its existing key, even when nothing about it changed. The script reports an event of that document which you leave out to the student as possibly removed. Three marks can appear there:
 - "unconfirmed": a date the script could not verify on an earlier day. If something you read today states it plainly, list it again with the same key; otherwise leave it out.
 - "may_have_changed": a source may give this event a new date that could not be verified. Treat it like an unconfirmed date.
-- "removed_by_student": the student deleted this entry from their calendar. If you list the event again, use the same key, never a new one.
+- "removed_by_student": the student deleted this entry from their calendar. If you list the event again, use the same key, never a new one. It still belongs in the to-do list.
 Fields of each object:
 - key: a stable lowercase id such as "abc101-midterm-1" (course, kind, number). For an event in known_events, its existing key. Every event needs a key of its own: four lab sessions are abc101-lab-1 to abc101-lab-4, never one key for several dates.
 - course: the short course code, such as "ABC101" (see courses[].short).
@@ -85,7 +85,7 @@ Don't add a calendar section, a list of dates to confirm, a list of unread docum
 Step 7. Plan:
 python3 qd/quercus_digest.py plan --workdir qd
 - NEED CALENDAR LIST (exit code 10): make exactly that list_events call (it can name a pageToken: copy it exactly), then run plan again. A long list is read in parts, so it can ask several times in a row: repeat until it stops asking.
-- Lines starting with "refused today:" name events the script did not accept, with the reason. If a reason shows a slip of yours (a quote that lacks the day next to its month, a weekday, a time that is not in the quote, a mistyped source_id, one key used for two dates), correct qd/events.json and run plan once more, before any calendar call. Do this once only. Never change a quote's wording or a date to make it pass: what the source does not state plainly stays refused, and the script shows it to the student.
+- Lines starting with "refused today:" name events the script did not accept, or accepted without their time or room ("the date itself was accepted"), each with the reason. If a reason shows a slip of yours (a quote that lacks the day next to its month, a weekday, a time or room that is not in the quoted line, a mistyped source_id, a title that names something other than the Quercus item of its source_id, one key used for two dates), correct qd/events.json and run plan once more, before any calendar call. Do this once only. Never change a quote's wording or a date to make it pass: what the source does not state plainly stays refused, and the script shows it to the student.
 - If it prints "OPS:" with a number above 0, open qd/ops.json and make each call in order: the Google Calendar tool named in "tool" (create_event or update_event) with exactly the arguments in "args", nothing added and nothing left out. If one call fails, go on to the next.
 - Exit code 4 means one of your two files is missing or malformed: fix it and run plan again.
 - A line starting with "ERROR:" (exit code 5): run plan once more. If it fails again, skip step 8; your final message is then the contents of qd/todo.md and one line saying that the calendar and the page could not be updated today.

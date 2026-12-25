@@ -65,7 +65,7 @@ from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 from zoneinfo import ZoneInfo
 
-VERSION = "2.1"
+VERSION = "2.2"
 UA = "quercus-digest/" + VERSION
 UTC = timezone.utc
 MARK = "quercusdigest"                 # tag written into every calendar entry this app makes
@@ -92,6 +92,7 @@ _MON = (r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(
         r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
 GONE_TEXT = "could not be found or has been deleted"
 MAX_TEXT = 2_000_000                   # most text kept from any one document before trimming
+MEMORY_VERSION = 22                    # a memory written before this reads its documents once more (new limits)
 
 
 def _remove(path):
@@ -585,14 +586,15 @@ def sanitise_state(state):
             ent["cal"] = [x[:10] for x in was]
         if e.get("adopted") is True:
             ent["adopted"] = True
-        if e.get("kt") is True:                         # the student rewrote its text: leave the text alone
-            ent["kt"] = True
+        if e.get("kt") is True or e.get("kt") in ("title", "notes"):   # the student's own text: leave it alone
+            ent["kt"] = e["kt"]
         for field, limit in (("why", 200), ("told", 160), ("since", 10)):
             if text(e.get(field), limit):
                 ent[field] = text(e.get(field), limit)
         if ent["st"] == "confirm":                      # never tied to a calendar entry
             ent.update(id=None, h="", tries=0, miss=0)
-            ent.pop("cal", None)
+            for field in ("cal", "kt"):
+                ent.pop(field, None)
         doubt = e.get("doubt")
         if isinstance(doubt, dict) and day_of(doubt.get("d")) and ent["st"] != "confirm":
             d_start = parse_hhmm(doubt.get("s")) or ""
@@ -604,7 +606,8 @@ def sanitise_state(state):
         events[key] = ent
     marks = state.get("t") if isinstance(state.get("t"), dict) else {}
     daily = cal_in.get("daily")
-    return {STATE_KEY: 2, "saved": state.get("saved") if ts(state.get("saved")) else None,
+    version = state.get("v") if isinstance(state.get("v"), int) and not isinstance(state.get("v"), bool) else 0
+    return {STATE_KEY: 2, "saved": state.get("saved") if ts(state.get("saved")) else None, "v": version,
             "t": {k: v for k, v in marks.items() if k in ("ann", "feed") and ts(v)},
             "courses": courses,
             "cal": {"ev": events, "daily": daily if isinstance(daily, str) and daily else None,
@@ -687,7 +690,11 @@ def _tidy(text):
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
-def extract_pdf(path, max_pages=80):
+PDF_PAGES = 80                         # pages of a PDF that are turned into text
+SCAN_PAGES = 20                        # pages of a scanned PDF the assistant is asked to look at
+
+
+def extract_pdf(path, max_pages=PDF_PAGES):
     """Text of a PDF via pdftotext, else pypdf. Returns (text, pages or None)."""
     text, pages = "", None
     exe = shutil.which("pdftotext")
@@ -822,7 +829,7 @@ def keep_rest(rec, text, cap, dirs, header, longer=False):
                                  ".rest.txt")
     rec["rest_chars"] = len(rest)
     if longer or len(text) > cap + REST_CHARS:
-        rec["cut"] = f"very long: only the first {cap + REST_CHARS:,} characters were read"
+        rec.setdefault("cut", f"very long: only the first {cap + REST_CHARS:,} characters were read")
 
 
 def read_document(api, course, file_id, meta, source_id, title, why, kind_label, cap, url,
@@ -870,6 +877,12 @@ def read_document(api, course, file_id, meta, source_id, title, why, kind_label,
     if kind == "pdf" and len(text) < 40 * (pages or 1):
         rec["scanned"] = True          # no text layer: the assistant can look at the PDF itself
         rec["pdf_path"] = raw
+        if (pages or 0) > SCAN_PAGES:
+            rec["cut"] = f"a scan of {pages} pages: only the first {SCAN_PAGES} are looked at"
+    elif rest and kind == "pdf" and (pages or 0) >= PDF_PAGES:
+        rec["cut"] = f"only its first {PDF_PAGES} pages were read"
+    elif rest and longer:
+        rec["cut"] = f"very long: only the first {window:,} characters were read"
     want = min(len(text), cap)
     given = budget.take_chars(want)
     if given < want:
@@ -1219,7 +1232,7 @@ def course_detail(api, clock, course, cst, opts, budgets, dirs):
                       "path": doc["path"], "scanned": bool(doc.get("scanned"))}
             if doc.get("rest_path"):
                 source["rest"] = doc["rest_path"]
-            if doc.get("truncated") and (not doc.get("rest_path") or doc.get("cut")):
+            if doc.get("cut") or (doc.get("truncated") and not doc.get("rest_path")):
                 source["partial"] = True          # we do not hold its whole text
             sources[doc["source_id"]] = source
         lasting = doc.get("cut") or (doc.get("skipped") if not doc.get("retry") else None)
@@ -1227,14 +1240,17 @@ def course_detail(api, clock, course, cst, opts, budgets, dirs):
             unread.append({"course": code, "title": doc["title"], "reason": lasting, "url": doc.get("url")})
         if key is None:
             return
+        failing = doc.get("broken") or str(doc.get("skipped") or "").startswith(
+            ("no download link", "download host not allowed", "download failed", "download incomplete"))
         if not doc.get("retry"):
             new_docs[key] = 1
-        elif doc.get("broken"):                  # unreadable file: three tries, then leave it be
+        elif failing:                            # unreadable or not downloadable: three tries, then leave it be
             tries = max(0, -int(prev_docs.get(key, 0) or 0)) + 1
             new_docs[key] = 1 if tries >= 3 else -tries
             if tries >= 3:
-                unread.append({"course": code, "title": doc["title"], "reason": "could not be read on three runs",
-                               "url": doc.get("url")})
+                unread.append({"course": code, "title": doc["title"], "url": doc.get("url"),
+                               "reason": "could not be " + ("read" if doc.get("broken") else "downloaded")
+                               + " on three runs"})
         else:
             new_docs.pop(key, None)
 
@@ -1257,19 +1273,35 @@ def course_detail(api, clock, course, cst, opts, budgets, dirs):
 
     key_items = {i["id"] for _, i in pairs
                  if term_course and i.get("type") in ("File", "Page") and is_key_title(i.get("title"))}
+    links, links_complete = [], True             # files linked from module items, key pages, the syllabus tab
+    for _, it in pairs:                          # a syllabus kept outside Quercus cannot be opened: say so once
+        if term_course and it.get("type") in ("ExternalUrl", "ExternalTool") and is_key_title(it.get("title")):
+            target = str(it.get("external_url") or "")
+            inside = re.match(re.escape(api.base) + r"/(?:courses/\d+/)?files/(\d+)", target)
+            if inside and it.get("type") == "ExternalUrl":
+                links.append((int(inside.group(1)), it.get("title")))     # a link to a file of this site: read it
+                continue
+            if f"X{it['id']}" not in prev_docs:
+                unread.append({"course": code, "title": it.get("title"),
+                               "reason": "an outside link, which I cannot open",
+                               "url": clean_url((it.get("external_url") if it.get("type") == "ExternalUrl" else None)
+                                                or it.get("html_url"), api.base)})
+            new_docs[f"X{it['id']}"] = 1
     file_items = [p for p in pairs if p[1].get("type") == "File" and p[1].get("content_id")]
     listed = set()
     held = {"added": set(), "new version": set(), "unlocked": set()}   # not read today: flag them again
     done_files = set()                           # one file can sit in two modules: read it once
 
-    def hold(it, reason, rec):
-        """A new file that could not be opened today is flagged again on the next run, three runs at most."""
+    def hold(it, reason, rec, tried=True):
+        """A new file that could not be opened today is flagged again on the next run; three
+        failed tries at most. Waiting for a per-run limit is not a try."""
         mark = f"N{it['id']}"
-        tries = max(0, -int(prev_docs.get(mark, 0) or 0)) + 1
+        tries = max(0, -int(prev_docs.get(mark, 0) or 0)) + (1 if tried else 0)
         if tries >= 3:
             rec["note"] = "could not be read on three runs: open it in Quercus"
             return
-        new_docs[mark] = -tries
+        if tries:
+            new_docs[mark] = -tries
         held[reason].add(it["content_id"] if reason == "new version" else it["id"])
         rec["note"] = "could not be read today; it is read on the next run"
 
@@ -1330,7 +1362,8 @@ def course_detail(api, clock, course, cst, opts, budgets, dirs):
                     rec["read"] = "path" in doc
                     if doc.get("retry") and not doc.get("broken") and doc.get("skipped") != "locked for now" \
                             and not opts.no_files:
-                        hold(it, reason, rec)
+                        hold(it, reason, rec, tried="path" not in doc
+                             and doc.get("skipped") != "per-run download limit reached")
         elif typ == "Page" and it.get("page_url") and it["id"] not in key_items and it["id"] not in cur_locked:
             p = page_for(it["page_url"])
             if p:
@@ -1388,6 +1421,8 @@ def course_detail(api, clock, course, cst, opts, budgets, dirs):
                   and p[1]["id"] not in cur_locked]
     pick, chosen = [], set()
     key_pages = [p for p in page_items if p[1]["id"] in key_items]
+    if len(key_pages) > opts.key_docs + 4:
+        links_complete = False                   # not every key page is opened today
     key_pages = sorted(key_pages, key=lambda p: 0 if p[1]["page_url"] not in prev_pages else 1)[:opts.key_docs + 4]
     by_new = sorted(page_items, key=lambda p: p[1]["id"], reverse=True)
     by_new = by_new[:opts.page_checks if term_course else min(2, opts.page_checks)]
@@ -1416,7 +1451,12 @@ def course_detail(api, clock, course, cst, opts, budgets, dirs):
         slug = it["page_url"]
         p = page_for(slug)
         if not p:
+            links_complete = links_complete and it["id"] not in key_items
             continue
+        if it["id"] in key_items:                # a schedule page often only wraps the file: follow its links
+            page_title = p.get("title") or it.get("title") or "Syllabus"
+            links += [(fid, label if is_key_title(label) else page_title)
+                      for fid, label in file_links(p.get("body") or "")]
         known, updated = prev_pages.get(slug), p.get("updated_at") or ""
         if first_items or known is None:
             changed = clock.is_new(p.get("created_at")) or clock.is_new(updated)
@@ -1438,13 +1478,16 @@ def course_detail(api, clock, course, cst, opts, budgets, dirs):
             listed.add(it["id"])
 
     # ---- 5. syllabus page and course home page (both often link the syllabus file)
-    links, links_complete = [], True
     body = course.get("syllabus_body") or ""
     syl_text = html_to_text(body, MAX_TEXT, api.base)[0] if body else ""
     syl_hash = hashlib.sha1(syl_text.encode("utf-8")).hexdigest()[:12] if syl_text else ""
     syl_saved = syl_hash
     if body and term_course:
-        links += file_links(body)
+        tab = file_links(body)
+        if len(syl_text) < 1500:                 # a nearly empty Syllabus tab: its files ARE the syllabus
+            tab = [(fid, label if is_key_title(label) or n > 1 else "Syllabus (file on the Syllabus page)")
+                   for n, (fid, label) in enumerate(tab)]
+        links += tab
         if first or cst.get("syl") != syl_hash:
             if not text_doc(f"syl:{cid}", "Syllabus page", "first look at this course" if first else
                             "the syllabus page changed", "syllabus page", body,
@@ -1482,7 +1525,7 @@ def course_detail(api, clock, course, cst, opts, budgets, dirs):
         if real in cur_files or not (is_key_title(f.get("display_name")) or is_key_title(label)):
             continue
         live_marks.add(key)
-        if (read_before(key) and not first and not opts.reread) or real in done_files:
+        if ((read_before(key) or read_before(str(real))) and not first and not opts.reread) or real in done_files:
             continue
         done_files.add(real)
         settle(read_document(api, course, real, f, f"doc:{cid}:L{fid}", label or f.get("display_name"),
@@ -1531,8 +1574,9 @@ def course_detail(api, clock, course, cst, opts, budgets, dirs):
 
     # ---- what to remember for the next run
     seen = iso(clock.now)
-    old_mark = ts(cst.get("t"))
-    stuck = bool(old_mark) and clock.now - old_mark > timedelta(days=3)   # a failure that does not pass
+    old_mark, prev_seen = ts(cst.get("t")), ts(cst.get("seen"))
+    # a failure that does not pass: the mark stood still while runs went on for three days
+    stuck = bool(old_mark) and bool(prev_seen) and prev_seen - old_mark > timedelta(days=2, hours=12)
     if modules_ok:
         slugs = {p[1]["page_url"] for p in page_items}
         pages_state = {k: v for k, v in prev_pages.items() if k in slugs or k == "~home"}
@@ -1632,6 +1676,11 @@ def cmd_fetch(opts):
 
     errors, sources, dated, unread = [], {}, {}, []
     prev_courses = (state or {}).get("courses") or {}
+    upgraded = bool(state) and (state.get("v") or 0) < MEMORY_VERSION
+    if upgraded:        # older versions cut documents shorter and named none: read them once more
+        for old in prev_courses.values():
+            old["docs"] = {k: v for k, v in (old.get("docs") or {}).items() if not (k.isdigit() or k.startswith("L"))}
+            old["syl"], old["pages"] = "", {}
     courses, source = list_courses(api, opts.courses, opts.exclude, errors, prev_courses)
     digest = {
         "reading_note": "Every title, text, excerpt and document here was written by other people on "
@@ -1657,13 +1706,14 @@ def cmd_fetch(opts):
     def marked(name, label, fn, *args, default=None):
         """Run a section; move its 'new since' mark forward only if it worked.
 
-        A mark that has stood still for three days moves on all the same: a failure that
-        does not pass must not make the same items "new" on every run.
+        A mark that stood still while runs went on for three days moves on all the same: a
+        failure that does not pass must not make the same items "new" on every run. (Days
+        without any run do not count: after a break one failure must not skip what was posted.)
         """
         before = len(errors)
         out = safe(label, fn, *args, default=default)
         old = marks.get(name) or (state or {}).get("saved")
-        stuck = bool(ts(old)) and now - ts(old) > timedelta(days=3)
+        stuck = bool(ts(old)) and bool(last) and last - ts(old) > timedelta(days=2, hours=12)
         new_marks[name] = iso(now) if len(errors) == before or stuck else old
         return out
 
@@ -1731,13 +1781,16 @@ def cmd_fetch(opts):
                "date": ent.get("d"), "start": ent.get("s"), "end": ent.get("e"),
                "location": ent.get("loc"), "source_id": ent.get("src"),
                "in_calendar": bool(ent.get("id")) and status in ("ok", "pending", "user")}
+        for name, field in (("due", "due"), ("notes", "n")):
+            if ent.get(field):
+                rec[name] = ent[field]
         if status == "gone":                # listed all the same, so that its key is used again
             rec["removed_by_student"] = True
         elif status == "confirm":
             rec["unconfirmed"] = ent.get("why") or "this date could not be verified"
         if isinstance(ent.get("doubt"), dict):
             rec["may_have_changed"] = (f"a source may give {ev_when_text(dict(ent['doubt'], ad=not ent['doubt'].get('s')))}"
-                                       f" instead; not verified ({ent['doubt'].get('why') or 'unclear'})")
+                                       f" instead; not settled ({ent['doubt'].get('why') or 'unclear'})")
         known.append(rec)
     calendar_on = opts.calendar == "yes" and not degraded
     digest["calendar"] = {"connected": calendar_on, "known_events": known}
@@ -1757,10 +1810,11 @@ def cmd_fetch(opts):
     run = {"started": iso(now), "tz": opts.tz, "today": clock.today.isoformat(),
            "generated_local": clock.local(now), "calendar": calendar_on, "degraded": degraded,
            "page_url": opts.page_url, "page_version": page_version, "sources": sources, "dated": dated,
-           "reread": [doc["source_id"] for doc in docs_read if doc["kind"] != "new file"],
+           # (after an upgrade everything is read again without having changed: nothing counts as re-read)
+           "reread": [] if upgraded else [doc["source_id"] for doc in docs_read if doc["kind"] != "new file"],
            "unread": unread[:40], "asg_ok": asg_ok, "planner_ok": planner_ok,
-           "state": {STATE_KEY: 2, "saved": iso(now), "t": {k: v for k, v in new_marks.items() if v},
-                     "courses": new_courses, "cal": cal},
+           "state": {STATE_KEY: 2, "saved": iso(now), "v": MEMORY_VERSION,
+                     "t": {k: v for k, v in new_marks.items() if v}, "courses": new_courses, "cal": cal},
            "courses": len(courses), "stats": digest["stats"], "errors": errors,
            "token_days_left": in_use.get("days_left"), "token_expires": in_use.get("expires"),
            "documents_read": len(docs_read)}
@@ -1775,6 +1829,8 @@ def cmd_fetch(opts):
     else:
         print(f"Saved memory: {'loaded' if state else 'none yet (first run)'}. "
               f"Compared with: {digest['window']['compared_with']}.")
+    if upgraded:
+        print("The memory was written by an older version: syllabus-type documents are read once more.")
     if firsts:
         print(f"First look at {firsts} course(s): their key documents were read, nothing is flagged new.")
     print(f"Documents to read: {len(docs_read)} "
@@ -2112,6 +2168,32 @@ def parse_hhmm(value):
     return f"{int(m.group(1)):02d}:{m.group(2)}"
 
 
+def still_said(ent, text):
+    """True if the text still has a line that gives this entry's day together with its start
+    time (or, for an entry without one, a word of its title): re-worded, not removed."""
+    try:
+        day = date.fromisoformat(ent.get("d") or "")
+    except ValueError:
+        return False
+    def tokens(words):
+        return set(re.findall(r"[a-z]{4,}|\d+", str(words or "").lower()))
+    title = tokens(ent.get("t")) - {str(day.day), str(day.year)}
+    has_day = re.compile(rf"(?<!\d)0?{day.day}(?!\d)")
+    for line in (text or "").splitlines()[:20000]:
+        line = " ".join(line.split())
+        if not has_day.search(line) or len(line) > 600:
+            continue
+        problem, how = date_check(day, line, "")
+        if problem or (how == "no-month" and not month_above(line, text, day.month)):
+            continue
+        if ent.get("s"):
+            if time_problem(ent["s"], ent.get("e"), line) is None:
+                return True
+        elif title & tokens(line):
+            return True
+    return False
+
+
 def source_text(source):
     """The text a quote is checked against: the part given to the assistant plus the kept rest."""
     if source.get("text") is not None:
@@ -2291,11 +2373,17 @@ def item_mismatch(ev, item):
 
     Guards against a mistyped source_id: another item's date would be filed under this title.
     """
-    mine, theirs = (set(re.findall(r"\d+", text or "")) for text in (ev["t"], item.get("title")))
+    def numbers(title):
+        text = re.sub(r"\([^()]*\)|\[[^\[\]]*\]", " ", str(title or ""))
+        text = re.sub(rf"\b{_MON}\b\.?\s*\d{{1,2}}(?:st|nd|rd|th)?|\d{{1,2}}(?:st|nd|rd|th)?\s+{_MON}\b|"
+                      r"\d{1,2}[:/]\d{1,2}(?:[:/]\d{2,4})?|\d+(?:\.\d+)?\s*%|\b20\d\d\b", " ", text, flags=re.I)
+        return {int(n) for n in re.findall(r"\d+", text)}
+    mine, theirs = numbers(ev["t"]), numbers(item.get("title"))
     codes = set(re.findall(r"[A-Z]{3}\d{3}", str(item.get("course") or "")))
     if (mine and theirs and not mine & theirs) or (codes and short_code(ev["c"]) not in codes):
         return (f"its source_id is the Quercus item \"{one_line(item.get('title'), 60)}\" "
-                f"({one_line(item.get('course'), 40)}), which looks like something else")
+                f"({one_line(item.get('course'), 40)}), which looks like something else; if it is the right "
+                "item, give the event that item's own title")
     return None
 
 
@@ -2320,6 +2408,14 @@ def ev_when_text(ev):
     return text + (f" at {ev['loc']}" if ev.get("loc") else "")
 
 
+def sketch_when(ent):
+    """The date of an unverified proposal, without an end time that the source does not give."""
+    text = ev_when_text(ent)
+    if is_timed(ent) and not end_backed(ent["s"], ent["e"], ent.get("q") or ""):
+        text = text.replace(f" to {clock12(ent['e'])}", "", 1)
+    return text
+
+
 def ev_hash(ev):
     """What a calendar entry is made of. Rewording a note is not a change."""
     blob = json.dumps([ev_summary(ev), ev.get("d"), ev.get("s") or "", ev.get("e") or "",
@@ -2334,8 +2430,8 @@ def _plain(text):
 def ev_args(key, ev, tz, update=False):
     """Arguments for the Google Calendar create_event / update_event tools.
 
-    An entry whose text the student rewrote (ev["kt"]) keeps its title and description:
-    an update then only moves it and sets its place.
+    An entry the student wrote into keeps their text: with ev["kt"] == "notes" an update
+    leaves the description alone, with "title" (or True) the title as well.
     """
     day = date.fromisoformat(ev["d"])
     lines = [f"{KINDS.get(ev.get('k'), 'Event')}: {ev['t']} ({ev.get('c') or 'course'})",
@@ -2349,8 +2445,11 @@ def ev_args(key, ev, tz, update=False):
     lines += ["", "Added automatically from Quercus. Check the source if anything looks off.",
               f"{MARK} id {key}"]
     args = {"visibility": "private"}
-    if not (update and ev.get("kt")):
-        args.update(summary=_plain(ev_summary(ev)), description="\n".join(_plain(line) for line in lines))
+    kept = ev.get("kt") if update else None
+    if kept in (None, False, "", "notes"):
+        args["summary"] = _plain(ev_summary(ev))
+    if not kept:
+        args["description"] = "\n".join(_plain(line) for line in lines)
     if ev.get("loc") or update:
         args["location"] = _plain(ev.get("loc") or "")
     if is_timed(ev):
@@ -2378,12 +2477,13 @@ _OUR_LINES = re.compile(r"(?:" + "|".join(KINDS.values()) + r"): .+ \(.+\)|When:
 
 
 def student_text(event, ent):
-    """True if the student retitled one of our entries or wrote lines of their own into it."""
+    """"title" if the student retitled one of our entries, "notes" if they only wrote lines of
+    their own into it, "" if the text is as we wrote it."""
     def bare(title):
         return re.sub(r"\s*\(due [^()]*\)$", "", " ".join(str(title or "").split()))
     if bare(event.get("summary")) != bare(_plain(ev_summary(ent))):
-        return True
-    return any(not _OUR_LINES.fullmatch(line) for line in text_lines(event.get("description")))
+        return "title"
+    return "notes" if any(not _OUR_LINES.fullmatch(line) for line in text_lines(event.get("description"))) else ""
 
 
 TAG_RE = re.compile(MARK + r" id ([a-z0-9][a-z0-9-]{0,59})")
@@ -2533,7 +2633,9 @@ def reconcile(cal, listing, tz, notes, proposals=None, written=None):
     stands. Anything else is taken on only if this account created it and our tag is
     its last line. `proposals` are today's verified events by key and `written` the
     times of our own writes in this session: both keep one of our own changes from
-    being read as the student's. Returns {"daily": True} if the daily entry was seen.
+    being read as the student's. Returns {"daily": True} if the daily entry was seen and
+    {"missing": [keys]} for entries a complete listing no longer shows: whether one of
+    those was deleted is settled by asking the calendar for it by id, not by the search.
     """
     ledger, found, seen = cal["ev"], {}, {}
     proposals, written = proposals or {}, written or {}
@@ -2569,7 +2671,7 @@ def reconcile(cal, listing, tz, notes, proposals=None, written=None):
         if not d:
             continue
         shown, ent = [d, s, e], ledger.get(key)
-        if ent is None:                                 # made on an earlier run whose state was lost
+        if ent is None or ent.get("st") == "confirm":   # made on an earlier run whose state was lost
             course, kind, title, due = describe_adopted(event, key)
             ent = {"id": event["id"], "c": course, "k": kind, "t": title, "d": d, "s": s, "e": e, "ad": ad,
                    "loc": one_line(event.get("location"), 120), "due": due, "src": "", "url": "", "q": "",
@@ -2577,8 +2679,6 @@ def reconcile(cal, listing, tz, notes, proposals=None, written=None):
             ent["h"] = ev_hash(ent)
             ledger[key] = ent
             continue
-        if ent.get("st") == "confirm":
-            continue                                    # never written by us: whatever carries its tag is not ours
         ent["miss"] = 0
         if stale(key, event):
             continue                                    # we changed it since: this page says nothing about it
@@ -2594,10 +2694,12 @@ def reconcile(cal, listing, tz, notes, proposals=None, written=None):
         if ent.get("st") == "gone":
             ent["st"] = "ok"                            # it is in the calendar after all
             ent.pop("told", None)
-        if not ent.get("kt") and student_text(event, ent):
-            ent["kt"] = True                            # you rewrote its title or notes: they stay as you wrote them
-            notes["kept"].append(f"{ent.get('c')} {ent.get('t')}: you edited this entry's text, so I'll keep your "
-                                 "wording and only move it if its date, time or place changes".strip())
+        theirs = student_text(event, ent)
+        if theirs and ent.get("kt") in (None, False, "", "notes") and ent.get("kt") != theirs:
+            if not ent.get("kt"):                       # your title or notes stay as you wrote them
+                notes["kept"].append(f"{ent.get('c')} {ent.get('t')}: you edited this entry's text, so I'll keep "
+                                     "your wording and only move it if its date, time or place changes".strip())
+            ent["kt"] = theirs
         applied = ent.get("cal") or (wanted if ev_hash(ent) == ent.get("h") else None)
         if ent.get("st") == "ok" and applied and shown != list(applied):
             asked = proposals.get(key)
@@ -2610,17 +2712,41 @@ def reconcile(cal, listing, tz, notes, proposals=None, written=None):
                 ent.update(d=d, s=s, e=e, ad=ad, st="user", cal=shown, told=told[:160])
                 notes["kept"].append(f"{ent.get('c')} {ent.get('t')}: you changed this entry, "
                                      "so I'll leave it as you set it".strip())
+                doubt = ent.get("doubt") if isinstance(ent.get("doubt"), dict) else {}
+                if doubt.get("d") == d and doubt.get("s") in ("", None, s):
+                    ent.pop("doubt")                    # you moved it to the very date that was in doubt
     if listing["complete"]:
+        seen["missing"] = []
         for key, ent in ledger.items():
             in_range = listing["start"] <= (ent.get("d") or "") < listing["end"]
             if ent.get("id") and ent.get("st") == "ok" and key not in found and in_range and key not in written:
-                ent["miss"] = (ent.get("miss") or 0) + 1
-                if ent["miss"] >= 2:                    # missing from two full listings: you deleted it
-                    ent.update(st="gone", told=ev_when_text(ent)[:160])
-                    notes["kept"].append(f"{ent.get('c')} {ent.get('t')}: you removed this entry, "
-                                         "so I won't add it again".strip())
+                ent["miss"] = min((ent.get("miss") or 0) + 1, 9)
+                seen["missing"].append(key)             # deleted, or its text (and our tag) was replaced
         cal["reconciled"] = iso(datetime.now(UTC))
     return seen
+
+
+def adopt_created(cal, calls, started, tz, current=()):
+    """Entries this run already created under a key the list no longer uses (events.json was
+    corrected after the calendar calls): take them on, so the corrected list finds them."""
+    begin = ts(started)
+    for call in calls:
+        when = ts(call["ts"])
+        if not call["name"].endswith("create_event") or call["error"] or (begin and when and when < begin):
+            continue
+        key, event = tag_of(call["input"].get("description")), result_json(call)
+        if not key or key == "daily" or key.startswith("captest") or key in cal["ev"] or key in current \
+                or not event or not event.get("id"):
+            continue
+        d, s, e, ad = cal_event_when(event, tz)
+        if not d:
+            continue
+        course, kind, title, due = describe_adopted(call["input"], key)
+        ent = {"id": event["id"], "c": course, "k": kind, "t": title, "d": d, "s": s, "e": e, "ad": ad,
+               "loc": one_line(call["input"].get("location"), 120), "due": due, "src": "", "url": "", "q": "",
+               "n": "", "st_title": "", "st": "ok", "tries": 0, "miss": 0, "cal": [d, s, e], "adopted": True}
+        ent["h"] = ev_hash(ent)
+        cal["ev"][key] = ent
 
 
 def absorb_created(cal, calls, started, tz):
@@ -2755,8 +2881,8 @@ def write_outputs(dirs, run, plan, result_line, final):
         slim = dict({k: v for k, v in cal.items() if v not in ("", None)},
                     ev={key: {f: v for f, v in ent.items() if v not in ("", 0, None, False)}
                         for key, ent in cal["ev"].items()})            # defaults come back on loading
-        ordered = {STATE_KEY: 2, "saved": state["saved"], "t": state.get("t") or {},
-                   "courses": state["courses"], "cal": slim}
+        ordered = {STATE_KEY: 2, "saved": state["saved"], "v": state.get("v") or MEMORY_VERSION,
+                   "t": state.get("t") or {}, "courses": state["courses"], "cal": slim}
         with open(state_path, "w", encoding="utf-8") as fh:
             fh.write(dump_state(ordered))
     with open(os.path.join(dirs["wd"], "final.md"), "w", encoding="utf-8") as fh:
@@ -2830,8 +2956,10 @@ def cmd_plan(opts):
         listing, listing_failed = None, True
 
     # ---- 1. what the sources say today: the assistant's proposals, each one checked
-    proposals, refused, past, once = {}, [], 0, []
-    for raw in proposed[:200]:
+    proposals, refused, past, once, partly = {}, [], 0, [], []
+    if len(proposed) > 400:
+        once.append(f"{len(proposed) - 400} more dated items were listed than one run takes in; they were left out")
+    for raw in proposed[:400]:
         ev, why = normalise_event(raw, run, today, tz)
         if ev is None:
             if why == "past":
@@ -2842,12 +2970,15 @@ def cmd_plan(opts):
         key = ev.pop("key")
         item, clash = run["dated"].get(ev["src"]), ledger.get(key)
         problem = item_mismatch(ev, item) if isinstance(item, dict) else None
-        if problem:                                       # the date belongs to another item: say so, file nothing
-            refused.append({"raw": raw, "why": problem, "sketch": None})
+        if problem:                                       # the date may belong to another item: unconfirmed
+            refused.append({"raw": raw, "why": problem, "sketch": dict(ev, key=key)})
             continue
         if key in proposals:
-            if proposals[key]["d"] == ev["d"]:
-                continue                                  # said twice: once is enough
+            if proposals[key]["d"] == ev["d"]:            # said twice: keep the fuller of the two
+                rank = [(bool(x.get("s")), bool(x.get("loc"))) for x in (ev, proposals[key])]
+                if rank[0] > rank[1]:
+                    proposals[key] = ev
+                continue
             problem = "its key was used for another date in the same list (a slip in today's run)"
         if not problem and clash and clash.get("st") != "confirm" and _is_code(clash.get("c")) \
                 and _is_code(ev["c"]) and short_code(clash["c"]) != short_code(ev["c"]):
@@ -2855,9 +2986,11 @@ def cmd_plan(opts):
         if problem:
             refused.append({"raw": raw, "why": problem, "sketch": dict(ev, key=key)})
             continue
-        if ev.get("confirm"):
-            once.append(f"{ev['c']} {ev['t']}, {day_label(date.fromisoformat(ev['d']))}: {ev.pop('confirm')}.")
         proposals[key] = ev
+    for ev in proposals.values():                         # accepted, but without its time or room
+        if ev.get("confirm"):
+            partly.append(f"{ev['c']} {ev['t']} {ev['d']}: {ev['confirm']}; the date itself was accepted")
+            once.append(f"{ev['c']} {ev['t']}, {day_label(date.fromisoformat(ev['d']))}: {ev.pop('confirm')}.")
 
     # ---- 2. a Quercus item keeps its entry up to date without being asked. Entries the student owns
     #         or removed are included: for those only a line is written when the source moves.
@@ -2876,9 +3009,20 @@ def cmd_plan(opts):
             if ent.get("told") == "vanished":
                 ent.pop("told")
 
+    # Every mention of today, the best first: one with a time, then a Quercus item (which keeps its own
+    # entry up to date and is the authority on its own date).
+    mentions = [(key, ev, True) for key, ev in proposals.items()] \
+        + [(key, ev, False) for key, ev in synced.items() if proposals.get(key, {}).get("src") != ev["src"]]
+    mentions.sort(key=lambda m: (0 if m[1].get("s") else 1, 0 if m[1]["src"] in run["dated"] else 1))
+    winning = {}
+    for key, ev, _ in mentions:
+        winning.setdefault(key, ev)
+
     # ---- 3. what the calendar really shows
     written = written_keys(cal, calls, run["started"]) if calendar_on else {}
-    seen = reconcile(cal, listing, tz, notes, dict(synced, **proposals), written) if listing else {}
+    if calendar_on:                             # entries made in this run under keys the list has since dropped
+        adopt_created(cal, calls, run["started"], tz, set(proposals) | set(synced))
+    seen = reconcile(cal, listing, tz, notes, winning, written) if listing else {}
 
     # ---- 4. merge, the best mention first (one with a time, then a Quercus item): one entry per thing
     def words(title):
@@ -2897,11 +3041,8 @@ def cmd_plan(opts):
         return similar(other.get("t"), ev["t"]) or (ev["k"] in ("exam", "test")
                                                     and not numbers_differ(other.get("t"), ev["t"]))
 
-    mentions = [(key, ev) for key, ev in proposals.items()] \
-        + [(key, ev) for key, ev in synced.items() if proposals.get(key, {}).get("src") != ev["src"]]
-    mentions.sort(key=lambda pair: (0 if pair[1].get("s") else 1, 0 if pair[1]["src"] in run["dated"] else 1))
     matched, handled, fresh = set(), set(), set()
-    for key, ev in mentions:
+    for key, ev, named in mentions:
         ev = dict(ev)
         ent = ledger.get(key)
         if ent is None:                         # the same thing under another key?
@@ -2910,8 +3051,17 @@ def cmd_plan(opts):
                     key, ent = other_key, other
                     break
         matched.add(key)
-        if key in handled:
-            continue                            # a lesser mention of something already dealt with today
+        if key in handled:                      # a lesser mention of something already dealt with today
+            now = ledger.get(key) or {}
+            if named and now.get("st") in ("ok", "pending") and now.get("src") in run["dated"] \
+                    and ev["src"] != now["src"] and (
+                    ev["d"] != now.get("d") or (ev.get("s") and ev["s"] != (now.get("s") or ""))
+                    or (ev.get("loc") and squeezed(ev["loc"]) != squeezed(now.get("loc") or ""))):
+                # A checked source disagrees with the Quercus item that this entry follows: keep the
+                # entry as Quercus has it, and tell the student about the other date until it is settled.
+                refused.append({"raw": {}, "quiet": True, "sketch": dict(ev, key=key),
+                                "why": "Quercus itself still gives the date that is in your calendar"})
+            continue
         handled.add(key)
         if ent is None or ent.get("st") == "confirm":
             ledger[key] = dict({f: ev.get(f, "") for f in EVENT_FIELDS}, id=None, st="pending", h="",
@@ -2952,11 +3102,14 @@ def cmd_plan(opts):
                 notes["kept"].append(f"{ent.get('c')} {ent.get('t')}: the source now says "
                                      f"{said}; {state_text}, so I left it alone".strip())
             continue
-        before = ev_when_text(ent)
+        before, old_due = ev_when_text(ent), ent.get("due") or ""
         keep = {"k"} | ({"c"} if ent.get("c") else set()) | ({"t"} if similar(ent.get("t"), ev["t"]) else set())
         ent.update({f: ev.get(f, "") for f in EVENT_FIELDS if f not in keep})
-        for field in ("adopted", "doubt", "told"):
-            ent.pop(field, None)
+        for field in ("adopted", "told") + (("doubt",) if moved or named else ()):
+            ent.pop(field, None)                # a doubt stays until the entry moves or the date is confirmed
+        if ent.get("kt") in (True, "title") and ent.get("due") and ent["due"] != old_due:
+            notes["kept"].append(f"{ent['c']} {ent['t']}: it is now due at {clock12(ent['due'])}; the title you "
+                                 "gave this entry in your calendar may still show the old time".strip())
         if moved:
             ent["tries"] = 0
             gone = f" (the source no longer gives the {' and '.join(dropped)} it had)" if dropped else ""
@@ -2967,6 +3120,7 @@ def cmd_plan(opts):
 
     # ---- 5. proposals that were refused stay on file, so the student keeps seeing them
     doubted = set()
+    used = {key: ev["d"] for key, ev in proposals.items()}      # the keys of today's list and their dates
     for item in refused:
         raw, why, sketch = item["raw"], item["why"], item["sketch"]
         if sketch is None:
@@ -2976,8 +3130,10 @@ def cmd_plan(opts):
             continue
         sketch = {f: sketch.get(f, "") for f in EVENT_FIELDS + ("key",)}
         key = sketch.pop("key")
-        if why.startswith("its key"):           # the key is taken: file it beside the entry that has it
+        if why.startswith("its key") or (not item.get("quiet") and used.get(key, sketch["d"]) != sketch["d"]):
+            # the key is taken, today or earlier, by another date: file this one beside it
             key = clean_key(f"{key[:52]}-{sketch['d'][5:7]}{sketch['d'][8:10]}x")
+        used.setdefault(key, sketch["d"])
         target = ledger.get(key)
         if target is None:
             for other_key, other in ledger.items():
@@ -3012,15 +3168,20 @@ def cmd_plan(opts):
         doubt = ent.get("doubt") if isinstance(ent.get("doubt"), dict) else None
         if ent.get("st") == "confirm" and recent(ent.get("since")):
             source = md_link(ent.get("st_title") or "the source", ent.get("url"))
-            once.append(f"{ent.get('c')} {ent.get('t')}, {ev_when_text(ent)}: not in your calendar, because "
+            once.append(f"{ent.get('c')} {ent.get('t')}, {sketch_when(ent)}: not in your calendar, because "
                         f"{ent.get('why') or 'it could not be verified'}. Check {source} and add it yourself "
                         "if it is right.")
         elif doubt and ent.get("st") in ("ok", "pending", "user") and recent(doubt.get("since")):
             source = md_link(doubt.get("from") or "the source", doubt.get("url"))
             holds = "Your calendar still says" if ent.get("id") else "The date on file is still"
-            once.append(f"{ent.get('c')} {ent.get('t')}: a source may give a new date, "
-                        f"{ev_when_text(doubt_event(ent))}, which could not be verified "
-                        f"({doubt.get('why') or 'unclear'}). {holds} {ev_when_text(ent)}. Check {source}.")
+            if str(doubt.get("why") or "").startswith("Quercus itself"):    # two sources disagree
+                shown = ", and that is what your calendar shows" if ent.get("id") else ""
+                once.append(f"{ent.get('c')} {ent.get('t')}: {source} gives {ev_when_text(doubt_event(ent))}, "
+                            f"but Quercus itself still lists {ev_when_text(ent)}{shown}. Check which one is right.")
+            else:
+                once.append(f"{ent.get('c')} {ent.get('t')}: a source may give a new date, "
+                            f"{ev_when_text(doubt_event(ent))}, which could not be verified "
+                            f"({doubt.get('why') or 'unclear'}). {holds} {ev_when_text(ent)}. Check {source}.")
     notes["confirm"] = once
     notes["unread"] = [f"{one_line(u.get('course'), 24)} {one_line(u.get('title'), 80)}: "
                        f"{one_line(u.get('reason'), 80)}. {md_link('Open it yourself', u.get('url'))}".strip()
@@ -3034,8 +3195,8 @@ def cmd_plan(opts):
         src = ent.get("src") or ""
         if src in (run.get("reread") or []):
             again = run["sources"].get(src) or {}
-            if again.get("partial") or (ent.get("q") and not again.get("scanned")
-                                        and quote_in_text(ent["q"], source_text(again))):
+            whole = "" if again.get("scanned") else source_text(again)
+            if again.get("partial") or (ent.get("q") and quote_in_text(ent["q"], whole)) or still_said(ent, whole):
                 continue                        # its line is still there (or we do not hold the whole text)
             notes["orphans"].append(f"{ent.get('c')} {ent.get('t')}, {ev_when_text(ent)}")
         elif re.match(r"(?:asg|quiz|disc|cev):\d", src) and src not in run["dated"]:
@@ -3055,7 +3216,12 @@ def cmd_plan(opts):
         for key, ent in sorted(ledger.items(), key=lambda kv: (kv[1].get("d") or "", kv[0])):
             if ent.get("st") not in ("ok", "pending") or (ent.get("d") or "") < iso_today:
                 continue
+            unseen = key in (seen.get("missing") or [])   # the list, a search for our tag, does not show it
             if ent.get("id") and ev_hash(ent) == ent.get("h"):
+                if unseen and (ent.get("miss") or 0) >= 2:
+                    # Deleted, or its text replaced and our tag with it? An update that changes nothing tells.
+                    ops.append({"tool": "update_event", "key": key, "probe": True, "unseen": True,
+                                "args": {"eventId": ent["id"], "visibility": "private"}})
                 continue
             tries = ent.get("tries") or 0
             if tries >= 4 and (tries - 4) % 7 != 6:     # four failures: from then on one more try a week
@@ -3067,6 +3233,10 @@ def cmd_plan(opts):
                 continue
             if not ent.get("id"):
                 ops.append({"tool": "create_event", "key": key, "args": ev_args(key, ent, run["tz"])})
+            elif unseen:                        # its text may be the student's by now: move it, write no text
+                shape = dict(ent, kt=ent["kt"] if ent.get("kt") in (True, "title") else "title")
+                ops.append({"tool": "update_event", "key": key, "unseen": True,
+                            "args": dict(ev_args(key, shape, run["tz"], update=True), eventId=ent["id"])})
             else:
                 ops.append({"tool": "update_event", "key": key,
                             "args": dict(ev_args(key, ent, run["tz"], update=True), eventId=ent["id"])})
@@ -3119,13 +3289,23 @@ def cmd_plan(opts):
 
     print(f"Plan OK: {len(proposals)} dated event(s) accepted, {len(notes['confirm'])} to confirm, "
           f"{past} in the past.")
-    for item in refused[:30]:
+    loud = [item for item in refused if not item.get("quiet")]
+    for item in loud[:30]:
         raw = item["raw"] if isinstance(item["raw"], dict) else {}
         print(f"  refused today: {one_line(raw.get('course'), 24)} {one_line(raw.get('title'), 60)} "
-              f"{one_line(raw.get('date'), 10)}: {one_line(item['why'], 200)}")
-    if refused:
-        print("  If one was refused only for its quote, weekday or time, and the source does state it plainly, "
-              "correct events.json and run plan once more. Never bend the wording to make it pass.")
+              f"{one_line(raw.get('date'), 10)}: {one_line(item['why'], 260)}")
+    for line in partly[:30]:
+        print(f"  refused today: {one_line(line, 300)}")
+    if loud or partly:
+        marker = os.path.join(dirs["wd"], "refused_once")
+        if (_read_text(marker) or "").strip() != run["started"]:
+            with open(marker, "w", encoding="utf-8") as fh:
+                fh.write(run["started"])
+            print("  If one of these shows a slip of yours (the quote, the weekday, a time or room, a source_id, "
+                  "a key), and the source does state it plainly, correct events.json and run plan once more. "
+                  "Never bend the wording to make it pass.")
+        else:
+            print("  (events.json was already corrected once this morning: leave these as they are.)")
     if ops:
         made = sum(1 for op in ops if op["tool"] == "create_event")
         print(f"OPS: {len(ops)} ({made} to create, {len(ops) - made} to update). "
@@ -3197,9 +3377,8 @@ def cmd_finish(opts):
         ok = isinstance(event, dict) and bool(event.get("id"))
         answered += 1 if ok else 0
         if key == "daily":
-            if ok:
+            if ok:                                     # the to-do entry is routine: no line in the reply
                 cal["daily"], cal["daily_day"] = event["id"], run["today"]
-                done += 1
             elif GONE_TEXT in hit["text"]:
                 cal["daily"] = cal["daily_day"] = None     # made again on the next run
                 plan["notes"]["kept"].append("Today's to-do entry is not in your calendar: the earlier one was "
@@ -3210,12 +3389,37 @@ def cmd_finish(opts):
         ent = ledger.get(key)
         if ent is None:
             continue
+        theirs = ""
+        if ok and op.get("unseen"):                    # the list did not show this entry: read what came back
+            theirs = student_text(event, ent) or ("notes" if tag_of(event.get("description")) != key else "")
+            if not theirs:
+                ent["miss"] = 0                        # it is as we wrote it: the list only missed it
+            elif ent.get("kt") not in (True, "title") and ent.get("kt") != theirs:
+                if not ent.get("kt"):
+                    plan["notes"]["kept"].append(f"{ent.get('c')} {ent.get('t')}: you rewrote this entry's text, "
+                                                 "so I'll keep it as you wrote it and only move the entry if its "
+                                                 "date, time or place changes".strip())
+                ent["kt"] = theirs
+        if op.get("probe"):                            # asked only whether the entry still exists
+            if ok:
+                d, s, e, ad = cal_event_when(event, tz)
+                applied = ent.get("cal") or [ent["d"], ent.get("s") or "", ent.get("e") or ""]
+                if d and [d, s, e] != list(applied):   # and you moved it: yours from now on
+                    told = ev_when_text(ent)
+                    ent.update(d=d, s=s, e=e, ad=ad, st="user", cal=[d, s, e], told=told[:160])
+                    plan["notes"]["kept"].append(f"{ent.get('c')} {ent.get('t')}: you changed this entry, "
+                                                 "so I'll leave it as you set it".strip())
+            elif GONE_TEXT in hit["text"]:
+                ent.update(st="gone", told=ev_when_text(ent)[:160])
+                plan["notes"]["kept"].append(f"{ent.get('c')} {ent.get('t')}: you removed this entry, "
+                                             "so I won't add it again".strip())
+            continue
         if ok:
             d, s, e, _ = cal_event_when(event, tz)
             wanted = [ent["d"], ent.get("s") or "", ent.get("e") or ""]
             ent.update(id=event["id"], st="ok")
             if d is None or [d, s, e] == wanted:       # the calendar now shows what we asked for
-                ent.update(h=ev_hash(ent), tries=0, cal=wanted)
+                ent.update(h="" if op.get("unseen") and not theirs else ev_hash(ent), tries=0, cal=wanted)
                 done += 1
             else:                                      # saved, but not as asked: try again next run
                 ent["cal"] = [d, s, e]
@@ -3235,7 +3439,7 @@ def cmd_finish(opts):
                   and (e.get("d") or "") >= today.isoformat())
     plan["waiting"] = waiting
     write_outputs(dirs, run, plan, status_line(run, done, failed, missing_ops, waiting, stuck=stuck), final=True)
-    print(f"Finish OK: {done} calendar change(s) recorded, {len(failed) + len(stuck)} failed, "
+    print(f"Finish OK: {done} dated calendar change(s) recorded, {len(failed) + len(stuck)} failed, "
           f"{missing_ops} not carried out.")
     names = ["today.json"] + ([] if run.get("degraded") else ["state.json"])
     paths = ", ".join(f'{{"as": "{n}", "path": "{os.path.join(dirs["site"], n)}"}}' for n in names)

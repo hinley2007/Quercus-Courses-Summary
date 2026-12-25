@@ -7,6 +7,7 @@ instance at `https://q.utoronto.ca`). Each morning a scheduled Claude task runs
 
 - a to-do list (sent as the task's reply and shown on a private page),
 - calendar entries for exams, tests and deadlines found in course documents,
+  plus one all-day entry per day that carries that morning's to-do list,
 - a small saved state, so the next run knows exactly what changed.
 
 Web login to Quercus needs UTORid + Duo, which can't be automated, so the script
@@ -29,8 +30,12 @@ could see. On the next run, anything not in that list is new to you:
 | unlocked an item | item no longer locked |
 
 Canvas gives a replacement file a new id and re-points the module item to it, so
-a replaced syllabus is always noticed. A syllabus that is only linked from the
-course home page or syllabus page is followed to its newest version the same way.
+a replaced syllabus is always noticed. A syllabus file that is only linked (from
+the course home page, the syllabus page, or a schedule-type page in Modules) is
+followed to its newest version the same way. On a nearly empty syllabus page the
+first two linked files are read whatever they are called. A syllabus kept outside
+Quercus (a module link to a Google Doc or a course web site) cannot be opened:
+the reply names it once, with its link.
 
 **Reads documents.** Syllabus-type documents (syllabus, outline, schedules, exam
 details) are downloaded and their text extracted the first time they are seen and
@@ -42,14 +47,21 @@ page and the course home page.
 
 What happens when a document cannot be read in full:
 
-- A reason that can pass (a per-run limit, a download cut short, a file locked
-  for now): it is not marked as read and is tried again on the next run. A new
-  file is tried on three runs, a damaged one three times.
+- A reason that can pass (a per-run limit, a file locked for now): it is not
+  marked as read and is tried again on the next run, for as long as it takes.
+- A file that is damaged or whose download is refused: three tries on three
+  runs, then it is left alone.
 - A long document: the assistant gets the first 60,000 characters, and the next
   180,000 are kept in a second file that it searches for dates.
-- A reason that will not pass (a spreadsheet or old Word format, a file over
-  25 MB, text beyond those limits): the reply names the document once under
-  "Not read in full", with a link, so you can open it yourself.
+- A syllabus-type document that cannot be read, or not all of it (a spreadsheet
+  or old Word format, a file over 25 MB, text beyond those limits, a PDF beyond
+  its first 80 pages, a scan beyond its first 20, three failed tries): the reply
+  names it once under "Not read in full", with a link, so you can open it
+  yourself. Other new files that cannot be read are only listed as new, with
+  the reason.
+
+A memory written by an older version of the script is upgraded on its first run:
+the syllabus-type documents are read once more under the current limits.
 
 **Puts dates in your calendar, carefully.** The assistant proposes dated events
 from what it read; the script then checks each one before anything is written:
@@ -77,20 +89,31 @@ reply for a week and on the page until the date has passed or the date is
 confirmed by a later reading. If the refused date concerns an event that is
 already in your calendar, the reply says that the calendar may be out of date.
 
+An assignment, quiz or event that Quercus itself lists follows Quercus: its
+entry moves when the instructor edits the item. If an announcement or document
+gives such an item another date while Quercus still shows the old one, the entry
+stays where Quercus has it and the reply says, for a week, that the two disagree.
+
 Each calendar entry is private, carries the source wording, a link and a tag
 (`quercusdigest id <key>`). Every run first lists the app's own entries in your
 calendar, so it works from what the calendar really shows:
 
 - an entry the app made is recognised by its id, so you can add your own notes
-  to it. If you retitle it or write notes into it, later updates leave the text
-  alone and only move the entry;
+  to it. If you write notes into it, later updates leave the description alone;
+  if you retitle it, the title too. The entry is then only moved;
 - if you move an entry yourself, the app leaves it as you set it and tells you
   once when the source later gives another date;
-- if you delete one, it is not added again;
+- if you delete one, it is not added again. An entry that no longer turns up in
+  the list is first asked for by its id, so one whose description you replaced
+  is not mistaken for a deleted one;
 - an entry from a run whose state was lost is taken back only if your own account
   created it and the tag is the last line of its description;
 - a write that fails is tried again on the next runs; after four failures in a
   row it is tried once a week and the reply asks you to add it by hand.
+
+The daily to-do entry is the one exception to "not added again": it is written
+every morning and made again if you delete it. `plan --no-daily-entry` turns it
+off.
 
 The app never deletes calendar entries and never adds guests.
 
@@ -163,7 +186,7 @@ python3 test_quercus_digest.py
 They cover change tracking (replaced file, re-added file, edited or locked page),
 document reading and its limits, the date and time checks, calendar planning and
 bookkeeping (paged listings, your own edits, failed calls, refused dates that stay
-visible, entries that must not be duplicated), a saved state that is missing,
+visible, sources that disagree, entries that must not be duplicated), a saved state that is missing,
 damaged or unreadable, that no request is anything but a `GET`, and that no token
 or download link reaches any output.
 
@@ -227,11 +250,18 @@ leave an unattended credential with your full account permissions.
   is noticed too. Files and module items are always compared in full.
 - A time or room that the source gives in a different place than the date is
   not put in the calendar entry; the entry is all-day and the list says so.
+- An entry whose description you wrote notes into keeps the description as it
+  was, so its "When:" line can fall behind after a move; the entry's own date
+  and time are the ones that count.
 - A time written without am/pm or minutes ("9-11") is not taken as a time.
 - Calendar behaviour was checked against the real Google Calendar connector for
   creating, moving and listing entries. What Google's own editor does to an
   entry's description when you edit it by hand was not checked; the app is
   written to cope with HTML there.
 - If the same exam is announced under a new date and the assistant files it
-  under a new name instead of the existing one, a second entry is made and the
-  old one is reported as possibly removed; nothing is deleted for you.
+  under a new name instead of the existing one, a second entry is made. The old
+  one is reported as possibly removed only when its own document is read again
+  and no longer gives that date; nothing is deleted for you.
+- "Possibly removed" is a hint, not a finding: it means the document an entry
+  came from was replaced or edited and no line of it gives that date and time
+  any more.

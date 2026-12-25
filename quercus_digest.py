@@ -899,11 +899,15 @@ def read_document(api, course, file_id, meta, source_id, title, why, kind_label,
 def file_links(markup):
     """(file id, link text) for each Canvas file link in a piece of HTML."""
     out, seen = [], set()
-    for m in re.finditer(r'<a\b[^>]*?href="[^"]*?/files/(\d+)[^"]*"[^>]*>(.*?)</a>', markup or "", re.I | re.S):
+    markup = (markup or "")[:1_500_000]
+    # (the link text is looked for in the next 600 characters and never past another link: a tag left open
+    # must neither cost a long search nor swallow the link after it)
+    for m in re.finditer(r'<a\b[^>]*?href="[^"]*?/files/(\d+)[^"]*"[^>]*>(?:((?:(?!<a\b).){0,600}?)</a>)?', markup,
+                         re.I | re.S):
         if int(m.group(1)) not in seen:
             seen.add(int(m.group(1)))
-            out.append((int(m.group(1)), " ".join(re.sub(r"<[^>]+>", " ", m.group(2)).split())[:120]))
-    for raw in re.findall(r'<iframe\b[^>]*?src="[^"]*?/files/(\d+)', markup or "", re.I):
+            out.append((int(m.group(1)), " ".join(re.sub(r"<[^>]+>", " ", m.group(2) or "").split())[:120]))
+    for raw in re.findall(r'<iframe\b[^>]*?src="[^"]*?/files/(\d+)', markup, re.I):
         if int(raw) not in seen:
             seen.add(int(raw))
             out.append((int(raw), ""))

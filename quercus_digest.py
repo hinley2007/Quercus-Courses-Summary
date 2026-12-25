@@ -80,6 +80,13 @@ KEY_DOC_RE = re.compile(
     r"syllab|course\s*(outline|info|information|schedule|calendar|overview|plan)|\boutline\b|"
     r"(important|key)\s*dates|\bschedule\b|\bcalendar\b|\bdeadlines?\b|"
     r"(exam|midterm|test|quiz|assessment)\s*\d*\s*(info|information|details|logistics|schedule|dates)", re.I)
+# A link that leads out of Quercus is only called a syllabus when its title says so plainly: a form, a
+# sign-up or a quiz with a deadline in its name is not one.
+OUTSIDE_DOC_RE = re.compile(
+    r"syllab|course\s*(outline|info|information|schedule|calendar|overview|plan)|\boutline\b|"
+    r"(important|key)\s*dates|\bschedule\b|\bcalendar\b|"
+    r"(exam|midterm|test|assessment)\s*\d*\s*(info|information|details|logistics|schedule|dates)", re.I)
+OUTSIDE_SKIP_RE = re.compile(r"quiz|survey|\bform\b|sign\s*up|\bbook|appointment|meeting|zoom|office\s*hours", re.I)
 KEY_DOC_SKIP_RE = re.compile(
     r"solution|\bsoln?s?\b|answer|\bpast\b|sample|practice|previous|recording|video|\bslides?\b|"
     r"lecture\s*\d|\bnotes\b", re.I)
@@ -1123,6 +1130,12 @@ def is_key_title(title):
     return bool(KEY_DOC_RE.search(words)) and not KEY_DOC_SKIP_RE.search(words)
 
 
+def is_outside_syllabus(title):
+    """A module link (not a file) whose title plainly names a syllabus, outline or schedule."""
+    words = title_words(title)
+    return is_key_title(title) and bool(OUTSIDE_DOC_RE.search(words)) and not OUTSIDE_SKIP_RE.search(words)
+
+
 def course_detail(api, clock, course, cst, opts, budgets, dirs):
     """One course: what is new since the last run, documents to read, assignments.
 
@@ -1284,6 +1297,8 @@ def course_detail(api, clock, course, cst, opts, budgets, dirs):
             inside = re.match(re.escape(api.base) + r"/(?:courses/\d+/)?files/(\d+)", target)
             if inside and it.get("type") == "ExternalUrl":
                 links.append((int(inside.group(1)), it.get("title")))     # a link to a file of this site: read it
+                continue
+            if not is_outside_syllabus(it.get("title")):
                 continue
             if f"X{it['id']}" not in prev_docs:
                 unread.append({"course": code, "title": it.get("title"),

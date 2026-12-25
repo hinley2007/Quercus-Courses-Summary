@@ -1624,6 +1624,8 @@ def main():
     # ---------------------------------------------------------------- third review: documents
     link_routes = {"courses/10/modules": one_module([item(1000, "ExternalUrl", "Course Syllabus", external_url="https://docs.example.org/d/1"),
                                                      item(1002, "ExternalUrl", "Exam Schedule", external_url="https://q.example/courses/10/files/302/download?wrap=1"),
+                                                     item(1003, "ExternalUrl", "❓ Orientation Quiz (Deadline Sep 9, 23:59)", external_url="https://forms.example.org/r/1"),
+                                                     item(1004, "ExternalTool", "Sign up: lab schedule booking", external_url="https://lti.example.org/x"),
                                                      item(1001, "Page", "Lab Schedule", page_url="lab-schedule")]),
                    "courses/10/files/302": meta(302, "exams.pdf"),
                    "courses/10/pages/lab-schedule": (200, {"title": "Lab Schedule", "created_at": at(days=-9), "updated_at": at(days=-9),

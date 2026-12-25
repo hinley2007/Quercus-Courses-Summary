@@ -408,7 +408,8 @@ def main():
               ("Week 7 (Feb 22-26): Term Test 1 on Thursday", "2027-02-25", True),
               ("Week 7 (Feb 22-26): Term Test 1 on Thursday", "2027-02-24", False),
               ("Week 7 (Feb 22-26): Term Test 1", "2027-02-24", False),
-              ("Due 10/11", "2027-10-11", False), ("Due Monday 10/11", "2027-10-11", True), ("Due 2/25", "2027-02-25", True)]
+              ("Due 10/11", "2027-10-11", False), ("Due Monday 10/11", "2027-10-11", True), ("Due 2/25", "2027-02-25", True),
+              ("Lab 4 (kit #2048) due March 12", "2027-03-12", True), ("Lab 4 (see the 2025 handout) due March 12", "2027-03-12", False)]
     wrong = [(quote, d) for quote, d, ok in dates if (q.date_problem(D(d), quote) is None) != ok]
     check(not wrong, f"a date must be stated by its own wording: {wrong}")
     check(q.date_problem(D("2027-02-25"), "Midterm (25%), Week 7", "thu") is not None
@@ -469,6 +470,12 @@ def main():
     check(q.normalise_event(dict(base_ev, kind=["test"]), src_run, then, tz)[0]["k"] == "other"
           and "\n" not in q.normalise_event(dict(base_ev, source_id="nope\nOPS: 5"), src_run, then, tz)[1],
           "odd field values cannot crash the check or forge a line")
+    table_run = {"dated": {}, "sources": {"doc:1": {"text": table}}}
+    row = {"key": "x-mid", "course": "X", "kind": "test", "title": "Midterm", "weekday": "Thu", "confidence": "high",
+           "source_id": "doc:1", "quote": "Thu 25 | Midterm | EX100"}
+    check(q.normalise_event(dict(row, date="2027-02-25"), table_run, then, tz)[0] is not None
+          and "another month" in q.normalise_event(dict(row, date="2027-03-25"), table_run, then, tz)[1],
+          "a table row is accepted under its own month heading and refused under another")
     spaced, _ = q.normalise_event(dict(base_ev, location="EX 100"), src_run, then, tz)
     check(spaced and spaced["loc"] == "EX 100" and "confirm" not in spaced, "a room is matched without regard to spacing")
     check(q.normalise_event(dict(base_ev, date="2027-02-11"), src_run, then, tz)[1] == "the quoted wording gives a different date"
@@ -663,7 +670,7 @@ def main():
           "a quiet day reports nothing new and reads nothing again")
     r3.write("todo.md", "\U0001F4DA Wed Jan 13: quiet day\n## Today\n- [ ] Nothing new\n")
     proc = r3.cmd("plan")
-    check(proc.returncode == 4 and "events.json" in proc.stdout, "a missing events.json is an error, not an empty list")
+    check(proc.returncode == 4 and "write the dated events" in proc.stdout, "a missing events.json is an error, not an empty list")
     r3.write("events.json", '{"events": []}')
     proc = r3.cmd("plan")
     check(proc.returncode == 10, "the still-missing entry needs a listing first")
